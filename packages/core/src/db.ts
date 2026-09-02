@@ -3,10 +3,10 @@ import { copyFileSync, existsSync, unlinkSync } from 'fs';
 import { randomUUID } from 'crypto';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { getDbPath, assertDataVersion } from './paths.js';
+import { getDbPath, assertSchemaCompatible, warnUnknownDataVersion } from './paths.js';
 import type { Note, Notebook, Tag, Filter, NoteSummary, NotebookSummary, TagSummary, NoteUpdate } from './types.js';
 
-// Injected by tests — bypasses file-copy and assertDataVersion
+// Injected by tests — bypasses file-copy and the schema capability check
 let _testDb: Database.Database | null = null;
 
 export function __setTestDb(db: Database.Database | null): void {
@@ -15,7 +15,7 @@ export function __setTestDb(db: Database.Database | null): void {
 
 export function withDb<T>(fn: (db: Database.Database) => T): T {
   if (_testDb) return fn(_testDb);
-  assertDataVersion();
+  warnUnknownDataVersion();
   const src = getDbPath();
   const tmp = join(tmpdir(), `upnote_read_${Date.now()}.sqlite3`);
   copyFileSync(src, tmp);
@@ -23,6 +23,7 @@ export function withDb<T>(fn: (db: Database.Database) => T): T {
   if (existsSync(`${src}-shm`)) copyFileSync(`${src}-shm`, `${tmp}-shm`);
   const db = new Database(tmp, { readonly: true });
   try {
+    assertSchemaCompatible(db);
     return fn(db);
   } finally {
     db.close();
@@ -147,10 +148,11 @@ export function writeNote(noteId: string, fields: NoteUpdate): void {
     if (result.changes === 0) throw new Error(`Note not found or already deleted: ${noteId}`);
     return;
   }
-  assertDataVersion();
+  warnUnknownDataVersion();
   const dbPath = getDbPath();
   const db = new Database(dbPath);
   try {
+    assertSchemaCompatible(db);
     const result = db.prepare(
       `UPDATE notes SET html=?, text=?, title=?, summary=?, updatedAt=?, synced=0
        WHERE id=? AND deleted=0`
@@ -178,9 +180,10 @@ export function insertNote(fields: NoteUpdate): string {
     doInsert(_testDb);
     return id;
   }
-  assertDataVersion();
+  warnUnknownDataVersion();
   const db = new Database(getDbPath());
   try {
+    assertSchemaCompatible(db);
     doInsert(db);
   } finally {
     db.close();
@@ -214,9 +217,9 @@ export function assignNoteToNotebook(noteId: string, notebookId: string): void {
     }
   };
   if (_testDb) { run(_testDb); return; }
-  assertDataVersion();
+  warnUnknownDataVersion();
   const db = new Database(getDbPath());
-  try { run(db); } finally { db.close(); }
+  try { assertSchemaCompatible(db); run(db); } finally { db.close(); }
 }
 
 export function moveNoteToNotebook(noteId: string, notebookId: string): void {
@@ -242,9 +245,9 @@ export function moveNoteToNotebook(noteId: string, notebookId: string): void {
     }
   };
   if (_testDb) { run(_testDb); return; }
-  assertDataVersion();
+  warnUnknownDataVersion();
   const db = new Database(getDbPath());
-  try { run(db); } finally { db.close(); }
+  try { assertSchemaCompatible(db); run(db); } finally { db.close(); }
 }
 
 export function permanentlyDeleteNote(noteId: string): void {
@@ -254,7 +257,7 @@ export function permanentlyDeleteNote(noteId: string): void {
     db.prepare(`UPDATE notes SET deleted=1, updatedAt=?, synced=0 WHERE id=?`).run(Date.now(), noteId);
   };
   if (_testDb) { run(_testDb); return; }
-  assertDataVersion();
+  warnUnknownDataVersion();
   const db = new Database(getDbPath());
-  try { run(db); } finally { db.close(); }
+  try { assertSchemaCompatible(db); run(db); } finally { db.close(); }
 }

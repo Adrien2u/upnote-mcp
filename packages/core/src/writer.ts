@@ -20,9 +20,20 @@ function buildUrl(endpoint: string, params: Record<string, string | undefined>):
 }
 
 function openUrl(url: string): void {
-  // PowerShell Start-Process handles upnote:// URL scheme on Windows
+  // PowerShell Start-Process handles upnote:// URL scheme on Windows.
+  // Note: this only throws when powershell itself fails. Start-Process reports
+  // success as soon as the OS hands the URL to the registered handler, so a
+  // clean return does NOT prove UpNote acted on it - callers that need
+  // certainty must verify against the database.
   const escaped = url.replace(/'/g, "''");
-  execSync(`powershell -Command "Start-Process '${escaped}'"`, { stdio: 'ignore' });
+  try {
+    execSync(`powershell -Command "Start-Process '${escaped}'"`, { stdio: 'ignore' });
+  } catch (err) {
+    throw new Error(
+      `Failed to open UpNote URL (${url}): ${(err as Error).message}. ` +
+      `Check that UpNote is installed and the upnote:// protocol handler is registered.`
+    );
+  }
 }
 
 export function createNote(opts: CreateNoteOptions): void {

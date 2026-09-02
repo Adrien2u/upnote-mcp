@@ -17,7 +17,15 @@ vi.mock('fs', async (importOriginal) => {
 });
 
 import { existsSync, readFileSync } from 'fs';
-import { getDbPath, getConfigPath, getDataVersion, assertDataVersion, EXPECTED_DATA_VERSION } from '../paths.js';
+import {
+  getDbPath,
+  getConfigPath,
+  getDataVersion,
+  assertSchemaCompatible,
+  warnUnknownDataVersion,
+  KNOWN_DATA_VERSIONS,
+} from '../paths.js';
+import { createTestDb } from './fixtures/db.js';
 
 const mockExists = existsSync as ReturnType<typeof vi.fn>;
 const mockRead = readFileSync as ReturnType<typeof vi.fn>;
@@ -87,36 +95,69 @@ describe('getDataVersion', () => {
   });
 });
 
-describe('assertDataVersion', () => {
-  it('does not throw when version matches', () => {
-    mockExists.mockReturnValue(true);
-    mockRead.mockReturnValue(JSON.stringify({ dataVersion: EXPECTED_DATA_VERSION }));
-    expect(() => assertDataVersion()).not.toThrow();
+// ---------------------------------------------------------------------------
+// Capability check (replaces the hard EXPECTED_DATA_VERSION pin).
+// UpNote 9.22 migrated config.json to dataVersion 17 (Workspaces); the old pin
+// threw on every DB open, taking every tool down. The adapter must depend on
+// the columns it reads, not on a version number.
+// ---------------------------------------------------------------------------
+describe('assertSchemaCompatible', () => {
+  it('accepts the current UpNote schema', () => {
+    const db = createTestDb();
+    expect(() => assertSchemaCompatible(db)).not.toThrow();
+    db.close();
   });
 
-  it('does not throw when config is missing (-1)', () => {
+  it('throws naming the missing column when a required column is absent', () => {
+    const db = createTestDb();
+    db.exec('ALTER TABLE notes DROP COLUMN summary');
+    expect(() => assertSchemaCompatible(db)).toThrow(/summary/);
+    db.close();
+  });
+
+  it('throws naming the missing table when a required table is absent', () => {
+    const db = createTestDb();
+    db.exec('DROP TABLE tags');
+    expect(() => assertSchemaCompatible(db)).toThrow(/tags/);
+    db.close();
+  });
+});
+
+describe('warnUnknownDataVersion', () => {
+  it('does not throw on an unknown future dataVersion', () => {
+    mockExists.mockReturnValue(true);
+    mockRead.mockReturnValue(JSON.stringify({ dataVersion: 999 }));
+    expect(() => warnUnknownDataVersion()).not.toThrow();
+  });
+
+  it('warns on stderr for an unknown dataVersion', () => {
+    mockExists.mockReturnValue(true);
+    mockRead.mockReturnValue(JSON.stringify({ dataVersion: 999 }));
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    warnUnknownDataVersion();
+    expect(spy).toHaveBeenCalledWith(expect.stringContaining('999'));
+    spy.mockRestore();
+  });
+
+  it('stays silent for a known dataVersion', () => {
+    mockExists.mockReturnValue(true);
+    mockRead.mockReturnValue(JSON.stringify({ dataVersion: 17 }));
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    warnUnknownDataVersion();
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it('stays silent when config.json is unreadable (-1)', () => {
     mockExists.mockReturnValue(false);
-    expect(() => assertDataVersion()).not.toThrow();
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    warnUnknownDataVersion();
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
   });
 
-  it('throws when version does not match', () => {
-    mockExists.mockReturnValue(true);
-    mockRead.mockReturnValue(JSON.stringify({ dataVersion: 99 }));
-    expect(() => assertDataVersion()).toThrow(/schema version mismatch/);
-  });
-
-  it('includes version numbers in error message', () => {
-    mockExists.mockReturnValue(true);
-    mockRead.mockReturnValue(JSON.stringify({ dataVersion: 99 }));
-    try {
-      assertDataVersion();
-    } catch (e) {
-      expect((e as Error).message).toContain('99');
-      expect((e as Error).message).toContain(String(EXPECTED_DATA_VERSION));
-    }
-  });
-
-  it('EXPECTED_DATA_VERSION is 16', () => {
-    expect(EXPECTED_DATA_VERSION).toBe(16);
+  it('treats both 16 and 17 as known', () => {
+    expect(KNOWN_DATA_VERSIONS).toContain(16);
+    expect(KNOWN_DATA_VERSIONS).toContain(17);
   });
 });

@@ -22,10 +22,35 @@ import {
   viewFilter,
   htmlToMarkdown,
   markdownToHtml,
+  getDbPath,
+  getDataVersion,
+  KNOWN_DATA_VERSIONS,
 } from '@upnote/core';
 
+/**
+ * Polling budgets for the two-phase create. Defaults match the values these
+ * loops shipped with; env overrides exist because a cold UpNote start or a slow
+ * Firebase upload legitimately exceeds them, and a timeout here silently
+ * degrades the result.
+ */
+function timeoutMs(name: string, fallback: number): number {
+  const raw = process.env[name];
+  const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+interface CreateResult {
+  /** null when the note never appeared in SQLite (phase 1 timed out). */
+  noteId: string | null;
+  /** False when UpNote's initial upload was never observed (phase 2 timed out). */
+  syncConfirmed: boolean;
+}
+
+const PROTOCOL_HINT =
+  'Check that UpNote is running and the upnote:// protocol handler is registered.';
+
 // Create a note via URL scheme, wait for UpNote to write AND sync it to Firebase
-// (synced=0→1), then write HTML — mirroring the "update" sync path that
+// (synced=0->1), then write HTML - mirroring the "update" sync path that
 // upnote_edit_note uses, which reliably reads from SQLite rather than memory.
 async function createNoteWithHtml(
   title: string,
@@ -33,34 +58,39 @@ async function createNoteWithHtml(
   plainText: string,
   summary: string | null,
   newWindow: boolean
-): Promise<string | null> {
+): Promise<CreateResult> {
   const since = Date.now();
   createNote({ title, newWindow });
 
-  // Phase 1 — wait for UpNote to write the new note to SQLite (typically < 500 ms)
+  // Phase 1 - wait for UpNote to write the new note to SQLite (typically < 500 ms)
   let noteId: string | null = null;
-  const appearDeadline = since + 6000;
+  const appearPoll = timeoutMs('UPNOTE_APPEAR_POLL_MS', 150);
+  const appearDeadline = since + timeoutMs('UPNOTE_APPEAR_TIMEOUT_MS', 6000);
   while (Date.now() < appearDeadline) {
-    await new Promise<void>((r) => setTimeout(r, 150));
+    await new Promise<void>((r) => setTimeout(r, appearPoll));
     noteId = findRecentNoteByTitle(title, since - 1000);
     if (noteId) break;
   }
-  if (!noteId) return null;
+  if (!noteId) return { noteId: null, syncConfirmed: false };
 
-  // Phase 2 — wait for UpNote's initial Firebase upload to finish (synced=0→1).
+  // Phase 2 - wait for UpNote's initial Firebase upload to finish (synced=0->1).
   // Writing after synced=1 ensures UpNote treats our write as an "update" and
-  // re-reads from SQLite (not memory) when it re-syncs — matching the path that
-  // upnote_edit_note uses reliably.
-  const syncDeadline = Date.now() + 8000;
+  // re-reads from SQLite (not memory) when it re-syncs. Writing *before* that
+  // risks UpNote's next re-sync overwriting our content from stale in-memory
+  // state, so whether we actually observed synced=1 is reported to the caller
+  // rather than assumed.
+  let syncConfirmed = false;
+  const syncPoll = timeoutMs('UPNOTE_SYNC_POLL_MS', 400);
+  const syncDeadline = Date.now() + timeoutMs('UPNOTE_SYNC_TIMEOUT_MS', 8000);
   while (Date.now() < syncDeadline) {
-    await new Promise<void>((r) => setTimeout(r, 400));
+    await new Promise<void>((r) => setTimeout(r, syncPoll));
     const row = getNote(noteId);
-    if (row?.synced === 1) break;
+    if (row?.synced === 1) { syncConfirmed = true; break; }
   }
 
   writeNote(noteId, { html: fullHtml, text: plainText, title, summary });
   openNote({ noteId });
-  return noteId;
+  return { noteId, syncConfirmed };
 }
 
 export function registerTools(server: McpServer): void {
@@ -194,8 +224,18 @@ export function registerTools(server: McpServer): void {
           await new Promise<void>((r) => setTimeout(r, 800));
           const noteId = findRecentNoteByTitle(params.title, Date.now() - 5000);
           if (noteId) {
-            try { assignNoteToNotebook(noteId, params.notebookId); } catch { /* best effort */ }
-            openNotebook(params.notebookId);
+            try {
+              assignNoteToNotebook(noteId, params.notebookId);
+              openNotebook(params.notebookId);
+            } catch (err) {
+              return {
+                content: [{ type: 'text', text: `Created note "${params.title}" in UpNote, but could not assign it to notebook ${params.notebookId}: ${(err as Error).message}` }],
+              };
+            }
+          } else {
+            return {
+              content: [{ type: 'text', text: `Created note "${params.title}" in UpNote, but could not assign it to notebook ${params.notebookId}: the note did not appear in the database in time. ${PROTOCOL_HINT}` }],
+            };
           }
         }
         return {
@@ -208,13 +248,17 @@ export function registerTools(server: McpServer): void {
       const plainText = params.markdownContent.replace(/[#*_`~>\-[\]]/g, ' ').replace(/\s+/g, ' ').trim();
       const summary = plainText.substring(0, 150) || null;
 
-      const noteId = await createNoteWithHtml(params.title, fullHtml, plainText, summary, params.newWindow ?? false);
+      const { noteId, syncConfirmed } = await createNoteWithHtml(params.title, fullHtml, plainText, summary, params.newWindow ?? false);
 
       if (!noteId) {
         return {
-          content: [{ type: 'text', text: `Created note "${params.title}" in UpNote (title only — Markdown formatting could not be applied: note did not appear in database within 6 s). Is UpNote running?` }],
+          content: [{ type: 'text', text: `Created note "${params.title}" in UpNote (title only — Markdown formatting could not be applied: the note did not appear in the database in time). ${PROTOCOL_HINT}` }],
         };
       }
+
+      const syncWarning = syncConfirmed
+        ? ''
+        : ' Warning: UpNote sync could not be confirmed before the content was written, so the formatting may be overwritten on the next sync — verify with upnote_get_note.';
 
       if (params.notebookId) {
         try {
@@ -222,16 +266,16 @@ export function registerTools(server: McpServer): void {
           openNotebook(params.notebookId);
         } catch (err) {
           return {
-            content: [{ type: 'text', text: `Created note "${params.title}" with Markdown content. Note ID: ${noteId}. Warning: could not assign to notebook ${params.notebookId}: ${(err as Error).message}` }],
+            content: [{ type: 'text', text: `Created note "${params.title}" with Markdown content. Note ID: ${noteId}.${syncWarning} Warning: could not assign to notebook ${params.notebookId}: ${(err as Error).message}` }],
           };
         }
         return {
-          content: [{ type: 'text', text: `Created note "${params.title}" with Markdown content and assigned to notebook ${params.notebookId}. Note ID: ${noteId}` }],
+          content: [{ type: 'text', text: `Created note "${params.title}" with Markdown content and assigned to notebook ${params.notebookId}. Note ID: ${noteId}.${syncWarning}` }],
         };
       }
 
       return {
-        content: [{ type: 'text', text: `Created note "${params.title}" with Markdown content. Note ID: ${noteId}` }],
+        content: [{ type: 'text', text: `Created note "${params.title}" with Markdown content. Note ID: ${noteId}.${syncWarning}` }],
       };
     }
   );
@@ -247,7 +291,23 @@ export function registerTools(server: McpServer): void {
       const url = `upnote://x-callback-url/note/moveToTrash?noteId=${encodeURIComponent(params.noteId)}`;
       const escaped = url.replace(/'/g, "''");
       execSync(`powershell -Command "Start-Process '${escaped}'"`, { stdio: 'ignore' });
-      return { content: [{ type: 'text', text: `Moved note ${params.noteId} to trash.` }] };
+
+      // Start-Process reports success as soon as the OS accepts the URL, even if
+      // UpNote never acted on it - so confirm against the database rather than
+      // reporting success on a dispatch that may have been dropped.
+      const poll = timeoutMs('UPNOTE_TRASH_POLL_MS', 300);
+      const deadline = Date.now() + timeoutMs('UPNOTE_TRASH_TIMEOUT_MS', 4000);
+      while (Date.now() < deadline) {
+        await new Promise<void>((r) => setTimeout(r, poll));
+        const row = getNote(params.noteId);
+        if (!row || row.trashed === 1) {
+          return { content: [{ type: 'text', text: `Moved note ${params.noteId} to trash.` }] };
+        }
+      }
+
+      return {
+        content: [{ type: 'text', text: `Sent note ${params.noteId} to trash, but could not confirm it was trashed. ${PROTOCOL_HINT}` }],
+      };
     }
   );
 
@@ -274,16 +334,20 @@ export function registerTools(server: McpServer): void {
       const summary = plainText.substring(0, 150) || null;
 
       if (params.safe) {
-        const noteId = await createNoteWithHtml(existing.title, fullHtml, plainText, summary, false);
+        const { noteId, syncConfirmed } = await createNoteWithHtml(existing.title, fullHtml, plainText, summary, false);
 
         if (!noteId) {
           return {
-            content: [{ type: 'text', text: `Created replacement note "${existing.title}" (title only — Markdown not applied: note not found in DB within 6s). Original (${params.noteId}) preserved.` }],
+            content: [{ type: 'text', text: `Created replacement note "${existing.title}" (title only — Markdown not applied: the note did not appear in the database in time). Original (${params.noteId}) preserved. ${PROTOCOL_HINT}` }],
           };
         }
 
+        const warning = syncConfirmed
+          ? ''
+          : ' Warning: UpNote sync could not be confirmed before the content was written, so the formatting may be overwritten on the next sync — verify with upnote_get_note.';
+
         return {
-          content: [{ type: 'text', text: `Created replacement note "${existing.title}" with Markdown content. Note ID: ${noteId}. Original (${params.noteId}) preserved.` }],
+          content: [{ type: 'text', text: `Created replacement note "${existing.title}" with Markdown content. Note ID: ${noteId}. Original (${params.noteId}) preserved.${warning}` }],
         };
       }
 
@@ -410,6 +474,40 @@ export function registerTools(server: McpServer): void {
           isError: true,
         };
       }
+    }
+  );
+
+  server.tool(
+    'upnote_diagnose',
+    'Report the health of the UpNote integration: database location, UpNote dataVersion, schema compatibility, and whether the adapter can actually read the database. Call this first when other UpNote tools misbehave.',
+    {},
+    async () => {
+      const lines: string[] = [];
+
+      const dataVersion = getDataVersion();
+      lines.push(`UpNote dataVersion: ${dataVersion === -1 ? 'unreadable' : dataVersion}`);
+      lines.push(`Known-good dataVersions: ${KNOWN_DATA_VERSIONS.join(', ')}`);
+      if (dataVersion !== -1 && !KNOWN_DATA_VERSIONS.includes(dataVersion)) {
+        lines.push('Note: this dataVersion has not been validated. Compatibility is checked per-column, so tools may still work.');
+      }
+
+      try {
+        lines.push(`Database: ${getDbPath()}`);
+      } catch (err) {
+        lines.push(`Database: NOT FOUND - ${(err as Error).message}`);
+      }
+
+      // The read path runs the schema capability check, so this doubles as the
+      // compatibility probe: if the schema drifted, this is where it surfaces.
+      try {
+        const notebooks = listNotebooks();
+        lines.push('Schema check: OK');
+        lines.push(`Read probe: OK (${notebooks.length} notebook(s) visible)`);
+      } catch (err) {
+        lines.push(`Schema check: FAILED - ${(err as Error).message}`);
+      }
+
+      return { content: [{ type: 'text', text: lines.join('\n') }] };
     }
   );
 }

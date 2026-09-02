@@ -2,7 +2,7 @@
 
 > Unofficial CLI and MCP server for [UpNote](https://getupnote.com) — read, search, create, and edit notes from the terminal or Claude.
 
-[![Tests](https://img.shields.io/badge/tests-141%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-154%20passing-brightgreen)](#testing)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-blue)](https://nodejs.org)
 [![Platform](https://img.shields.io/badge/platform-Windows-blue)](#requirements)
 [![MCP](https://img.shields.io/badge/MCP-compatible-purple)](https://modelcontextprotocol.io)
@@ -229,7 +229,7 @@ upnote export --notebook <notebookId> --out ./work-notes
 
 ## MCP Tools Reference
 
-The MCP server exposes **18 tools**. Read tools work without UpNote running; write tools launch UpNote automatically if needed.
+The MCP server exposes **19 tools**. Read tools work without UpNote running; write tools launch UpNote automatically if needed.
 
 ### Read Tools (SQLite)
 
@@ -330,7 +330,7 @@ upnote-mcp/
 ├── packages/
 │   ├── core/          # Shared library: SQLite queries, URL builder, HTML↔MD
 │   ├── cli/           # Terminal interface (commander.js)
-│   └── mcp/           # MCP server (stdio transport, 16 tools)
+│   └── mcp/           # MCP server (stdio transport, 19 tools)
 ```
 
 ```
@@ -341,7 +341,22 @@ Edit path:   CLI / MCP  →  @upnote/core  →  upnote.sqlite3 (guarded write, s
 
 **Database location:** `%APPDATA%\Roaming\UpNote\upnote.sqlite3`
 
-**Schema version:** The database `dataVersion` is checked on startup (currently `16`). If UpNote updates and changes the schema, the tool will fail with a clear error rather than silently returning wrong data.
+**Schema compatibility:** Every database open runs a capability check — the adapter verifies the specific tables and columns its queries read, and fails with the missing column named. It does *not* pin UpNote's `dataVersion`; an unrecognised version logs a one-line warning to stderr and proceeds. Known-good versions are `16` (pre-Workspaces) and `17` (UpNote 9.22+).
+
+**Timeouts:** The two-phase note create polls SQLite twice — once for the note to appear, once for UpNote's initial sync to finish. A timeout in either phase is reported in the tool result rather than being reported as a clean success. Override the budgets (all in milliseconds) if a cold UpNote start or slow sync needs longer:
+
+| Variable | Default | Controls |
+|---|---|---|
+| `UPNOTE_APPEAR_TIMEOUT_MS` | `6000` | How long to wait for a new note to appear in SQLite |
+| `UPNOTE_APPEAR_POLL_MS` | `150` | Poll interval for the above |
+| `UPNOTE_SYNC_TIMEOUT_MS` | `8000` | How long to wait for UpNote's initial upload (`synced=0→1`) |
+| `UPNOTE_SYNC_POLL_MS` | `400` | Poll interval for the above |
+| `UPNOTE_TRASH_TIMEOUT_MS` | `4000` | How long to wait for confirmation that a note reached the trash |
+| `UPNOTE_TRASH_POLL_MS` | `300` | Poll interval for the above |
+
+Use `upnote_diagnose` when tools misbehave — it reports the database path, `dataVersion`, schema-check result, and whether a read actually succeeds.
+
+> An earlier build hard-pinned `dataVersion` to `16`. When UpNote 9.22 migrated to `17`, every tool — including read-only ones — failed with a schema-mismatch error while the schema itself was still fully compatible. Hence the capability check.
 
 ---
 
@@ -370,7 +385,7 @@ pnpm test:watch
 packages/core/src/
   db.ts       — SQLite read queries + guarded write + insert
   html.ts     — HTML → Markdown (turndown) and Markdown → HTML (marked)
-  paths.ts    — Database path resolution + schema version guard
+  paths.ts    — Database path resolution + schema capability check
   types.ts    — TypeScript interfaces for Note, Notebook, Tag, Filter
   writer.ts   — x-callback-url builder + PowerShell executor
 
@@ -397,14 +412,15 @@ packages/mcp/src/
 pnpm test
 ```
 
-**141 tests, 4 test files:**
+**154 tests, 5 test files:**
 
 | File | Tests | What it covers |
 |------|-------|----------------|
 | `db.test.ts` | 71 | All query functions, write/insert guard, notebook assignment/move, permanent delete, `findRecentNoteByTitle`, edge cases (not-found, deleted, trashed) |
 | `html.test.ts` | 35 | `htmlToMarkdown`, `markdownToHtml`, round-trips |
 | `writer.test.ts` | 23 | URL building for all endpoints, encoding, param inclusion/exclusion |
-| `paths.test.ts` | 12 | DB path resolution, schema version guard, error cases |
+| `paths.test.ts` | 17 | DB path resolution, schema capability check, unknown-version warning, error cases |
+| `tools.test.ts` | 10 | MCP tool registration, two-phase create timeout reporting, trash verification, diagnostics |
 
 Tests use an **in-memory SQLite database** with synthetic fixture data. No real notes or personal data are accessed during testing. `child_process.execSync` is mocked so no URLs are opened.
 
@@ -417,7 +433,7 @@ Tests use an **in-memory SQLite database** with synthetic fixture data. No real 
 | **Windows only** | The write path uses PowerShell `Start-Process` to invoke the `upnote://` URL scheme. macOS users can swap this for `open` in `packages/core/src/writer.ts`. |
 | **No note update via x-callback-url** | UpNote's URL scheme has no edit endpoint. In-place editing uses the experimental SQLite write path. |
 | **No attachment support** | The `files` table exists but attaching files requires an upload mechanism UpNote does not expose. |
-| **Schema version tied to UpNote v16** | If UpNote updates its database schema, the `dataVersion` check will fail loudly. Open an issue with the new version number. |
+| **Workspaces (Spaces) not scoped** | UpNote 9.22 added a `space` column to notes/notebooks/tags. Queries do not filter on it, so with two or more workspaces configured, tools read across all of them. Untested against multi-workspace data. |
 | **IDs are UUIDs, not human-readable** | You need to run `upnote list notebooks` or `upnote list notes` to discover IDs before using commands that require them. |
 | **Create with content takes 2–5 s** | `upnote_create_note` with `markdownContent` waits for UpNote's initial Firebase sync before writing HTML. This is intentional — writing too early causes the in-memory title-only state to win. Title-only creation is instant. |
 | **Create → search delay** | Notes appear in `search_notes` / `list_notes` only after UpNote has written them to SQLite. For notes created with content, this happens during the two-phase write. For title-only notes, allow a second or two after creation. |

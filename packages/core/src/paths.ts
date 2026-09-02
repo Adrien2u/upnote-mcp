@@ -29,14 +29,78 @@ export function getDataVersion(): number {
   }
 }
 
-export const EXPECTED_DATA_VERSION = 16;
+/**
+ * Data versions this adapter has been seen working against.
+ * 16 = pre-Workspaces, 17 = UpNote 9.22 Workspaces migration.
+ * This list drives a warning only — never a failure. Compatibility is decided
+ * by assertSchemaCompatible(), which checks the columns we actually read.
+ */
+export const KNOWN_DATA_VERSIONS: readonly number[] = [16, 17];
 
-export function assertDataVersion(): void {
+/** Columns each table must expose for the adapter's queries to work. */
+const REQUIRED_COLUMNS: Record<string, readonly string[]> = {
+  notes: [
+    'id', 'html', 'text', 'title', 'summary', 'updatedAt', 'createdAt',
+    'synced', 'trashed', 'deleted', 'isTemplate', 'bookmarked', 'pinned',
+    'notebookLinks', 'tagLinks',
+  ],
+  notebooks: ['id', 'title', 'deleted', 'inactive', 'synced', 'notes', 'childNotebooks'],
+  tags: ['id', 'title', 'deleted'],
+};
+
+/** Minimal structural type so this module stays free of a better-sqlite3 import. */
+interface Queryable {
+  prepare(sql: string): { all(...params: unknown[]): unknown[] };
+}
+
+/**
+ * Verify the live database exposes everything the adapter reads.
+ *
+ * Replaces the old EXPECTED_DATA_VERSION pin, which threw on any UpNote data
+ * migration and took all tools down even when the schema was still compatible.
+ * Throws only when a table or column we genuinely depend on is missing, and
+ * names it so the failure is actionable.
+ */
+export function assertSchemaCompatible(db: Queryable): void {
   const version = getDataVersion();
-  if (version !== -1 && version !== EXPECTED_DATA_VERSION) {
-    throw new Error(
-      `UpNote schema version mismatch: expected ${EXPECTED_DATA_VERSION}, got ${version}.\n` +
-      `UpNote may have been updated. Please file an issue at the upnote-tools repo.`
+  const suffix = ` (UpNote dataVersion ${version === -1 ? 'unknown' : version})`;
+
+  const tables = new Set(
+    (db.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as Array<{ name: string }>)
+      .map((r) => r.name)
+  );
+
+  for (const [table, columns] of Object.entries(REQUIRED_COLUMNS)) {
+    if (!tables.has(table)) {
+      throw new Error(
+        `UpNote database is missing the required table "${table}"${suffix}. ` +
+        `The adapter cannot read this database.`
+      );
+    }
+
+    const present = new Set(
+      (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((r) => r.name)
     );
+    const missing = columns.filter((c) => !present.has(c));
+    if (missing.length > 0) {
+      throw new Error(
+        `UpNote table "${table}" is missing required column(s): ${missing.join(', ')}${suffix}. ` +
+        `UpNote's schema changed in a way this adapter does not yet handle.`
+      );
+    }
   }
+}
+
+/**
+ * Emit a one-line stderr notice when UpNote reports a dataVersion we have not
+ * validated against. Never throws — an unrecognised version is a heads-up, not
+ * an outage.
+ */
+export function warnUnknownDataVersion(): void {
+  const version = getDataVersion();
+  if (version === -1 || KNOWN_DATA_VERSIONS.includes(version)) return;
+  console.error(
+    `[upnote] Unrecognised UpNote dataVersion ${version} (known: ${KNOWN_DATA_VERSIONS.join(', ')}). ` +
+    `Proceeding — schema compatibility is checked per-column. Report issues upstream if tools misbehave.`
+  );
 }

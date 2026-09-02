@@ -7,7 +7,7 @@
   },
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --out-dir dist",
-    "test": "node --experimental-vm-modules node_modules/.bin/jest --passWithNoTests"
+    "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
     "@upnote/core": "workspace:*",
