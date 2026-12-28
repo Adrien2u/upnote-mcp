@@ -56,7 +56,7 @@ Writing *before* the initial Firebase sync completes causes a race condition whe
 ## Requirements
 
 - **Windows** (uses PowerShell `Start-Process` for URL scheme execution)
-- **Node.js 18+**
+- **Node.js 22+**
 - **UpNote** installed and launched at least once (creates the local database)
 - **pnpm** (installed automatically if missing — see below)
 
@@ -74,14 +74,14 @@ cd upnote-mcp
 # Install pnpm if needed
 npm install -g pnpm
 
-# Install dependencies (compiles better-sqlite3 from source — requires VS Build Tools)
+# Install dependencies
 pnpm install
 
 # Build all packages
 pnpm build
 ```
 
-> **Note on `better-sqlite3`**: The native module compiles during `pnpm install`. This requires [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022) and Python to be installed. Both are typically present on developer machines.
+> **Note on `better-sqlite3`**: Version 13 ships prebuilt binaries that work across Node.js versions, so no compiler is needed on Windows, macOS or Linux (x64 and arm64).
 
 ---
 
