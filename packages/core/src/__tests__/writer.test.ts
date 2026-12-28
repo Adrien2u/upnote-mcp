@@ -65,6 +65,11 @@ describe('createNote', () => {
     expect(mockExec).toHaveBeenCalledTimes(1);
   });
 
+  it('skips the PowerShell profile, which can take many seconds to load', () => {
+    createNote({ title: 'Test' });
+    expect(mockExec.mock.calls[0][0]).toMatch(/^powershell -NoProfile /);
+  });
+
   it('uses powershell Start-Process', () => {
     createNote({ title: 'T' });
     const cmd = mockExec.mock.calls[0][0] as string;

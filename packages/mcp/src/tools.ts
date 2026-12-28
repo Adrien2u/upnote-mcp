@@ -47,7 +47,41 @@ interface CreateResult {
 }
 
 const PROTOCOL_HINT =
-  'Check that UpNote is running and the upnote:// protocol handler is registered.';
+  'Check that UpNote is running and the upnote:// protocol handler is registered. ' +
+  'If UpNote is running as administrator it ignores links from normal programs: quit it and reopen it normally.';
+
+/** Error result for a create whose note never showed up in UpNote's database. */
+function noteNotConfirmed(what: string) {
+  return {
+    content: [{
+      type: 'text' as const,
+      text: `Could not confirm that ${what} was created: it did not appear in UpNote's database in time, and no content was written. ` +
+        `Check UpNote before retrying, so a late note is not duplicated. ${PROTOCOL_HINT}`,
+    }],
+    isError: true,
+  };
+}
+
+// UpNote stores a note's text as "title\nbody" and re-derives the title from the
+// first line whenever it re-saves, so the title must lead the text we write.
+function toNoteText(title: string, markdown: string): { plainText: string; summary: string | null } {
+  const body = markdown.replace(/[#*_`~>\-[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+  return { plainText: `${title}\n${body}`, summary: body.substring(0, 150) || null };
+}
+
+// Wait for UpNote to write a just-created note to SQLite (typically < 500 ms).
+// The timeout starts here, after the link was sent, because sending blocks.
+// Returns null on timeout, which usually means UpNote never received the URL.
+async function waitForNoteToAppear(title: string, since: number): Promise<string | null> {
+  const poll = timeoutMs('UPNOTE_APPEAR_POLL_MS', 150);
+  const deadline = Date.now() + timeoutMs('UPNOTE_APPEAR_TIMEOUT_MS', 6000);
+  while (Date.now() < deadline) {
+    await new Promise<void>((r) => setTimeout(r, poll));
+    const noteId = findRecentNoteByTitle(title, since - 1000);
+    if (noteId) return noteId;
+  }
+  return null;
+}
 
 // Create a note via URL scheme, wait for UpNote to write AND sync it to Firebase
 // (synced=0->1), then write HTML - mirroring the "update" sync path that
@@ -62,15 +96,8 @@ async function createNoteWithHtml(
   const since = Date.now();
   createNote({ title, newWindow });
 
-  // Phase 1 - wait for UpNote to write the new note to SQLite (typically < 500 ms)
-  let noteId: string | null = null;
-  const appearPoll = timeoutMs('UPNOTE_APPEAR_POLL_MS', 150);
-  const appearDeadline = since + timeoutMs('UPNOTE_APPEAR_TIMEOUT_MS', 6000);
-  while (Date.now() < appearDeadline) {
-    await new Promise<void>((r) => setTimeout(r, appearPoll));
-    noteId = findRecentNoteByTitle(title, since - 1000);
-    if (noteId) break;
-  }
+  // Phase 1 - wait for UpNote to write the new note to SQLite
+  const noteId = await waitForNoteToAppear(title, since);
   if (!noteId) return { noteId: null, syncConfirmed: false };
 
   // Phase 2 - wait for UpNote's initial Firebase upload to finish (synced=0->1).
@@ -218,43 +245,33 @@ export function registerTools(server: McpServer): void {
     },
     async (params) => {
       if (!params.markdownContent) {
+        const since = Date.now();
         createNote({ title: params.title, newWindow: params.newWindow });
+        const createdId = await waitForNoteToAppear(params.title, since);
+        if (!createdId) return noteNotConfirmed(`note "${params.title}"`);
+
         if (params.notebookId) {
-          // Give UpNote a moment to register the new note before assigning
-          await new Promise<void>((r) => setTimeout(r, 800));
-          const noteId = findRecentNoteByTitle(params.title, Date.now() - 5000);
-          if (noteId) {
-            try {
-              assignNoteToNotebook(noteId, params.notebookId);
-              openNotebook(params.notebookId);
-            } catch (err) {
-              return {
-                content: [{ type: 'text', text: `Created note "${params.title}" in UpNote, but could not assign it to notebook ${params.notebookId}: ${(err as Error).message}` }],
-              };
-            }
-          } else {
+          try {
+            assignNoteToNotebook(createdId, params.notebookId);
+            openNotebook(params.notebookId);
+          } catch (err) {
             return {
-              content: [{ type: 'text', text: `Created note "${params.title}" in UpNote, but could not assign it to notebook ${params.notebookId}: the note did not appear in the database in time. ${PROTOCOL_HINT}` }],
+              content: [{ type: 'text', text: `Created note "${params.title}" in UpNote. Note ID: ${createdId}. Warning: could not assign it to notebook ${params.notebookId}: ${(err as Error).message}` }],
             };
           }
         }
         return {
-          content: [{ type: 'text', text: `Created note "${params.title}" in UpNote.` }],
+          content: [{ type: 'text', text: `Created note "${params.title}" in UpNote. Note ID: ${createdId}.` }],
         };
       }
 
       const newHtml = await markdownToHtml(params.markdownContent);
       const fullHtml = `<h2>${params.title}</h2>\n${newHtml}`;
-      const plainText = params.markdownContent.replace(/[#*_`~>\-[\]]/g, ' ').replace(/\s+/g, ' ').trim();
-      const summary = plainText.substring(0, 150) || null;
+      const { plainText, summary } = toNoteText(params.title, params.markdownContent);
 
       const { noteId, syncConfirmed } = await createNoteWithHtml(params.title, fullHtml, plainText, summary, params.newWindow ?? false);
 
-      if (!noteId) {
-        return {
-          content: [{ type: 'text', text: `Created note "${params.title}" in UpNote (title only — Markdown formatting could not be applied: the note did not appear in the database in time). ${PROTOCOL_HINT}` }],
-        };
-      }
+      if (!noteId) return noteNotConfirmed(`note "${params.title}"`);
 
       const syncWarning = syncConfirmed
         ? ''
@@ -290,7 +307,7 @@ export function registerTools(server: McpServer): void {
       const { execSync } = await import('child_process');
       const url = `upnote://x-callback-url/note/moveToTrash?noteId=${encodeURIComponent(params.noteId)}`;
       const escaped = url.replace(/'/g, "''");
-      execSync(`powershell -Command "Start-Process '${escaped}'"`, { stdio: 'ignore' });
+      execSync(`powershell -NoProfile -Command "Start-Process '${escaped}'"`, { stdio: 'ignore' });
 
       // Start-Process reports success as soon as the OS accepts the URL, even if
       // UpNote never acted on it - so confirm against the database rather than
@@ -330,16 +347,13 @@ export function registerTools(server: McpServer): void {
 
       const newHtml = await markdownToHtml(params.markdownContent);
       const fullHtml = `<h2>${existing.title}</h2>\n${newHtml}`;
-      const plainText = params.markdownContent.replace(/[#*_`~>\-[\]]/g, ' ').replace(/\s+/g, ' ').trim();
-      const summary = plainText.substring(0, 150) || null;
+      const { plainText, summary } = toNoteText(existing.title, params.markdownContent);
 
       if (params.safe) {
         const { noteId, syncConfirmed } = await createNoteWithHtml(existing.title, fullHtml, plainText, summary, false);
 
         if (!noteId) {
-          return {
-            content: [{ type: 'text', text: `Created replacement note "${existing.title}" (title only — Markdown not applied: the note did not appear in the database in time). Original (${params.noteId}) preserved. ${PROTOCOL_HINT}` }],
-          };
+          return noteNotConfirmed(`replacement note "${existing.title}" (original ${params.noteId} is unchanged)`);
         }
 
         const warning = syncConfirmed

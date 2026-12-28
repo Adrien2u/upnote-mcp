@@ -37,9 +37,10 @@ vi.mock('@upnote/core', () => core);
 // upnote_move_to_trash shells out to PowerShell directly; never launch UpNote in tests.
 vi.mock('child_process', () => ({ execSync: vi.fn() }));
 
+import { execSync } from 'child_process';
 import { registerTools } from '../tools.js';
 
-type Handler = (params: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }>;
+type Handler = (params: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
 
 /** Minimal stand-in for McpServer that just captures registered handlers. */
 function collectTools(): Map<string, Handler> {
@@ -53,11 +54,18 @@ function collectTools(): Map<string, Handler> {
   return tools;
 }
 
-async function callTool(name: string, params: Record<string, unknown> = {}): Promise<string> {
+async function callToolResult(
+  name: string,
+  params: Record<string, unknown> = {}
+): Promise<{ text: string; isError: boolean }> {
   const handler = collectTools().get(name);
   if (!handler) throw new Error(`tool not registered: ${name}`);
   const result = await handler(params);
-  return result.content.map((c) => c.text).join('\n');
+  return { text: result.content.map((c) => c.text).join('\n'), isError: result.isError ?? false };
+}
+
+async function callTool(name: string, params: Record<string, unknown> = {}): Promise<string> {
+  return (await callToolResult(name, params)).text;
 }
 
 beforeEach(() => {
@@ -105,12 +113,54 @@ describe('upnote_create_note — timeout honesty', () => {
     expect(text).toContain('note-1');
   });
 
-  it('reports title-only when the note never appears in the database', async () => {
+  it.each([
+    ['with Markdown', 'upnote_create_note', { title: 'T', markdownContent: '# hi' }],
+    ['without Markdown', 'upnote_create_note', { title: 'T' }],
+    ['without Markdown, with a notebook', 'upnote_create_note', { title: 'T', notebookId: 'nb-1' }],
+    ['as a safe edit', 'upnote_edit_note', { noteId: 'old-1', markdownContent: '# hi', safe: true }],
+  ])('returns an error when a note created %s never appears', async (_case, tool, params) => {
     core.findRecentNoteByTitle.mockReturnValue(null);
+    core.getNote.mockReturnValue({ id: 'old-1', title: 'T', synced: 1 });
 
-    const text = await callTool('upnote_create_note', { title: 'T', markdownContent: '# hi' });
+    const { text, isError } = await callToolResult(tool, params);
 
-    expect(text).toMatch(/title only/i);
+    expect(isError).toBe(true);
+    expect(text).not.toMatch(/^Created/);
+    expect(text).toMatch(/before retrying/i);
+    expect(text).toMatch(/administrator/i);
+    expect(core.writeNote).not.toHaveBeenCalled();
+    expect(core.assignNoteToNotebook).not.toHaveBeenCalled();
+  });
+
+  it('does not count time spent sending the link against the appear timeout', async () => {
+    core.createNote.mockImplementationOnce(() => {
+      const end = Date.now() + 400; // longer than UPNOTE_APPEAR_TIMEOUT_MS
+      while (Date.now() < end) { /* block, as execSync does */ }
+    });
+    core.findRecentNoteByTitle.mockReturnValue('note-1');
+
+    const { text, isError } = await callToolResult('upnote_create_note', { title: 'T' });
+
+    expect(isError).toBe(false);
+    expect(text).toContain('note-1');
+  });
+
+  it('returns the note ID for a title-only note that appears late', async () => {
+    core.findRecentNoteByTitle.mockReturnValueOnce(null).mockReturnValue('note-1');
+
+    const { text, isError } = await callToolResult('upnote_create_note', { title: 'T' });
+
+    expect(isError).toBe(false);
+    expect(text).toContain('note-1');
+  });
+
+  it('assigns a title-only note to its notebook once it appears', async () => {
+    core.findRecentNoteByTitle.mockReturnValue('note-1');
+
+    const text = await callTool('upnote_create_note', { title: 'T', notebookId: 'nb-1' });
+
+    expect(core.assignNoteToNotebook).toHaveBeenCalledWith('note-1', 'nb-1');
+    expect(text).toContain('note-1');
   });
 
   it('mentions the upnote:// protocol handler when the note never appears', async () => {
@@ -131,6 +181,26 @@ describe('upnote_create_note — timeout honesty', () => {
   });
 });
 
+describe('note text — title line', () => {
+  // UpNote re-derives a note's title from the first line of its text on re-save.
+  it.each([
+    ['upnote_create_note', { title: 'My title', markdownContent: '**hi** there' }],
+    ['upnote_edit_note', { noteId: 'note-1', markdownContent: '**hi** there' }],
+    ['upnote_edit_note', { noteId: 'note-1', markdownContent: '**hi** there', safe: true }],
+  ])('%s stores the title as the first line of the text (%o)', async (tool, params) => {
+    core.findRecentNoteByTitle.mockReturnValue('note-1');
+    core.getNote.mockReturnValue({ id: 'note-1', title: 'My title', synced: 1 });
+
+    await callTool(tool, params);
+
+    expect(core.writeNote).toHaveBeenCalledWith('note-1', expect.objectContaining({
+      title: 'My title',
+      text: 'My title\nhi there',
+      summary: 'hi there',
+    }));
+  });
+});
+
 describe('upnote_move_to_trash — verification', () => {
   it('warns when the note is still not trashed afterwards', async () => {
     core.getNote.mockReturnValue({ id: 'note-1', trashed: 0 });
@@ -138,6 +208,14 @@ describe('upnote_move_to_trash — verification', () => {
     const text = await callTool('upnote_move_to_trash', { noteId: 'note-1' });
 
     expect(text).toMatch(/could not confirm/i);
+  });
+
+  it('skips the PowerShell profile when sending the link', async () => {
+    core.getNote.mockReturnValue({ id: 'note-1', trashed: 1 });
+
+    await callTool('upnote_move_to_trash', { noteId: 'note-1' });
+
+    expect(vi.mocked(execSync).mock.calls[0][0]).toMatch(/^powershell -NoProfile /);
   });
 
   it('confirms plainly when the note did move to trash', async () => {

@@ -27,7 +27,7 @@ function openUrl(url: string): void {
   // certainty must verify against the database.
   const escaped = url.replace(/'/g, "''");
   try {
-    execSync(`powershell -Command "Start-Process '${escaped}'"`, { stdio: 'ignore' });
+    execSync(`powershell -NoProfile -Command "Start-Process '${escaped}'"`, { stdio: 'ignore' });
   } catch (err) {
     throw new Error(
       `Failed to open UpNote URL (${url}): ${(err as Error).message}. ` +
