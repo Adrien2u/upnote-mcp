@@ -446,7 +446,7 @@ Tests use **in-memory and temporary SQLite databases** with made-up data. They r
 
 ## License
 
-MIT.
+MIT. See [LICENSE](LICENSE).
 
 ---
 
