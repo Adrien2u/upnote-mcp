@@ -41,7 +41,7 @@ export const KNOWN_DATA_VERSIONS: readonly number[] = [16, 17];
 const REQUIRED_COLUMNS: Record<string, readonly string[]> = {
   notes: [
     'id', 'html', 'text', 'title', 'summary', 'updatedAt', 'createdAt',
-    'synced', 'trashed', 'deleted', 'isTemplate', 'bookmarked', 'pinned',
+    'synced', 'trashed', 'deleted', 'revision', 'hasTodo', 'isTemplate', 'bookmarked', 'pinned',
     'notebookLinks', 'tagLinks',
   ],
   notebooks: ['id', 'title', 'deleted', 'inactive', 'synced', 'notes', 'childNotebooks'],

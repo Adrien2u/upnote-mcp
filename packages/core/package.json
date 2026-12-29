@@ -15,6 +15,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@mixmark-io/domino": "^2.2.0",
     "better-sqlite3": "^13.2.0",
     "marked": "^15.0.0",
     "turndown": "^7.2.0"

@@ -35,6 +35,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@mixmark-io/domino':
+        specifier: ^2.2.0
+        version: 2.2.0
       better-sqlite3:
         specifier: ^13.2.0
         version: 13.2.0

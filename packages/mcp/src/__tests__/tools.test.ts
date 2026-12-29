@@ -1,236 +1,189 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
-// The MCP layer is pure orchestration over @upnote/core, so core is faked here.
-// That keeps these tests about the thing that actually broke in production:
-// what the tool *tells the caller* when a phase times out.
+// The MCP layer only passes calls to @upnote/core and words the outcome, so
+// core is faked: these tests are about what the caller is told.
+const saved = { noteId: 'note-1', title: 'T', status: 'synced', revision: 5, warnings: [] as string[], backupPath: 'C:/b.json' };
 const core = vi.hoisted(() => ({
-  createNote: vi.fn(),
-  openNote: vi.fn(),
-  openNotebook: vi.fn(),
-  writeNote: vi.fn(),
-  findRecentNoteByTitle: vi.fn(),
-  getNote: vi.fn(),
-  assignNoteToNotebook: vi.fn(),
-  moveToTrash: vi.fn(),
-  markdownToHtml: vi.fn(async (md: string) => `<p>${md}</p>`),
-  htmlToMarkdown: vi.fn((h: string) => h),
-  listNotebooks: vi.fn(() => []),
-  listNotes: vi.fn(() => []),
-  searchNotes: vi.fn(() => []),
-  listTags: vi.fn(() => []),
-  getBookmarked: vi.fn(() => []),
-  listTemplates: vi.fn(() => []),
-  createNotebook: vi.fn(),
-  searchUi: vi.fn(),
-  viewTag: vi.fn(),
-  viewFilter: vi.fn(),
-  moveNoteToNotebook: vi.fn(),
-  permanentlyDeleteNote: vi.fn(),
-  getFilters: vi.fn(() => []),
-  getDbPath: vi.fn(() => 'C:/Fake/UpNote/upnote.sqlite3'),
-  getDataVersion: vi.fn(() => 17),
-  KNOWN_DATA_VERSIONS: [16, 17],
+  listNotebooks: vi.fn(() => [{ id: 'nb' }]), listNotes: vi.fn(() => []), searchNotes: vi.fn(() => []), listTags: vi.fn(() => []),
+  getBookmarked: vi.fn(() => []), listTemplates: vi.fn(() => []), getNote: vi.fn(),
+  noteToMarkdown: vi.fn(() => '# T\n\nbody'),
+  openNote: vi.fn(), openNotebook: vi.fn(), searchUi: vi.fn(), viewTag: vi.fn(), viewFilter: vi.fn(),
+  getDbPath: vi.fn(() => 'C:/Fake/UpNote/upnote.sqlite3'), getDataVersion: vi.fn(() => 17), KNOWN_DATA_VERSIONS: [16, 17],
+  isUpNoteRunning: vi.fn(() => true), isUpNoteElevated: vi.fn(() => false), countUnsyncedNotes: vi.fn(() => 0),
+  readSyncRejections: vi.fn((): unknown => ({ count: 0, latest: null })),
+  createNoteVerified: vi.fn(), editNote: vi.fn(), appendToNote: vi.fn(), replaceInNote: vi.fn(), trashNote: vi.fn(),
+  moveNote: vi.fn(), permanentlyDeleteNote: vi.fn(), createNotebookVerified: vi.fn(),
 }));
-
 vi.mock('@upnote/core', () => core);
 
-// upnote_move_to_trash shells out to PowerShell directly; never launch UpNote in tests.
-vi.mock('child_process', () => ({ execSync: vi.fn() }));
-
-import { execSync } from 'child_process';
 import { registerTools } from '../tools.js';
 
-type Handler = (params: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
+type Result = { content: Array<{ text: string }>; isError?: boolean };
+interface Tool { description: string; schema: z.ZodRawShape; handler: (p: Record<string, unknown>) => Promise<Result> }
 
-/** Minimal stand-in for McpServer that just captures registered handlers. */
-function collectTools(): Map<string, Handler> {
-  const tools = new Map<string, Handler>();
-  const server = {
-    tool: (name: string, _desc: string, _schema: unknown, handler: Handler) => {
-      tools.set(name, handler);
+function collectTools(): Map<string, Tool> {
+  const tools = new Map<string, Tool>();
+  registerTools({
+    tool: (name: string, description: string, schema: z.ZodRawShape, handler: Tool['handler']) => {
+      if (tools.has(name)) throw new Error(`registered twice: ${name}`);
+      tools.set(name, { description, schema, handler });
     },
-  };
-  registerTools(server as never);
+  } as never);
   return tools;
 }
 
-async function callToolResult(
-  name: string,
-  params: Record<string, unknown> = {}
-): Promise<{ text: string; isError: boolean }> {
-  const handler = collectTools().get(name);
-  if (!handler) throw new Error(`tool not registered: ${name}`);
-  const result = await handler(params);
+async function call(name: string, params: Record<string, unknown> = {}): Promise<{ text: string; isError: boolean }> {
+  const tool = collectTools().get(name)!;
+  const result = await tool.handler(z.object(tool.schema).parse(params));
   return { text: result.content.map((c) => c.text).join('\n'), isError: result.isError ?? false };
-}
-
-async function callTool(name: string, params: Record<string, unknown> = {}): Promise<string> {
-  return (await callToolResult(name, params)).text;
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.unstubAllEnvs();
-  // Keep the polling loops fast in tests.
-  vi.stubEnv('UPNOTE_APPEAR_TIMEOUT_MS', '300');
-  vi.stubEnv('UPNOTE_APPEAR_POLL_MS', '10');
-  vi.stubEnv('UPNOTE_SYNC_TIMEOUT_MS', '300');
-  vi.stubEnv('UPNOTE_SYNC_POLL_MS', '10');
-  vi.stubEnv('UPNOTE_TRASH_TIMEOUT_MS', '300');
-  vi.stubEnv('UPNOTE_TRASH_POLL_MS', '10');
+  for (const f of [core.createNoteVerified, core.editNote, core.appendToNote, core.moveNote]) f.mockResolvedValue(saved);
+  core.replaceInNote.mockResolvedValue({ ...saved, replaced: 2 });
+  core.createNotebookVerified.mockResolvedValue('nb-9');
+  core.trashNote.mockResolvedValue(undefined);
+  core.permanentlyDeleteNote.mockReturnValue(undefined);
+  core.isUpNoteRunning.mockReturnValue(true);
+  core.isUpNoteElevated.mockReturnValue(false);
+  core.getNote.mockReturnValue({ id: 'note-1', title: 'T', html: '<h2>T</h2>', revision: 7, trashed: 0 });
 });
 
-describe('tool registration', () => {
-  it('registers every tool exactly once', () => {
-    const tools = collectTools();
-    expect(tools.size).toBe(19);
-    expect([...tools.keys()]).toContain('upnote_create_note');
+describe('registration', () => {
+  it('registers 21 tools, including the two partial-edit ones', () => {
+    const names = [...collectTools().keys()];
+    expect(names).toHaveLength(21);
+    expect(names).toEqual(expect.arrayContaining(['upnote_append_to_note', 'upnote_replace_in_note', 'upnote_diagnose']));
   });
 
-  it('registers the diagnostics tool', () => {
-    expect(collectTools().has('upnote_diagnose')).toBe(true);
+  it('no longer claims that edits sync on focus', () => {
+    for (const { description } of collectTools().values()) expect(description).not.toMatch(/on focus|experimental/i);
   });
 });
 
-describe('upnote_create_note — timeout honesty', () => {
-  it('reports full success when the note appears and sync confirms', async () => {
-    core.findRecentNoteByTitle.mockReturnValue('note-1');
-    core.getNote.mockReturnValue({ id: 'note-1', synced: 1 });
+const EDITS = [
+  ['upnote_create_note', { title: 'T', markdownContent: 'x' }, 'createNoteVerified'],
+  ['upnote_edit_note', { noteId: 'note-1', markdownContent: 'x' }, 'editNote'],
+  ['upnote_edit_note', { noteId: 'note-1', markdownContent: 'x', safe: true }, 'createNoteVerified'],
+  ['upnote_append_to_note', { noteId: 'note-1', markdownContent: 'x' }, 'appendToNote'],
+  ['upnote_replace_in_note', { noteId: 'note-1', find: 'a', replace: '' }, 'replaceInNote'],
+  ['upnote_move_note', { noteId: 'note-1', notebookId: 'nb-1' }, 'moveNote'],
+] as const;
 
-    const text = await callTool('upnote_create_note', { title: 'T', markdownContent: '# hi' });
-
-    expect(text).toContain('note-1');
-    expect(text).not.toMatch(/could not be confirmed/i);
+describe.each(EDITS)('%s %o', (tool, params, fn) => {
+  it('gives the ID and revision when the change was uploaded', async () => {
+    const { text, isError } = await call(tool, params);
+    expect(isError).toBe(false);
+    expect(text).toMatch(/note-1.*Revision: 5/);
+    expect(text).toMatch(/uploaded it/);
   });
 
-  it('warns when the note never syncs, instead of reporting plain success', async () => {
-    core.findRecentNoteByTitle.mockReturnValue('note-1');
-    core.getNote.mockReturnValue({ id: 'note-1', synced: 0 }); // never reaches 1
+  it('says so when the upload was not confirmed, and passes on warnings', async () => {
+    core[fn].mockResolvedValue({ ...saved, replaced: 1, status: 'saved-locally', warnings: ['No longer pinned.'] });
+    const { text } = await call(tool, params);
+    expect(text).toMatch(/not confirmed/);
+    expect(text).toContain('Warning: No longer pinned.');
+  });
 
-    const text = await callTool('upnote_create_note', { title: 'T', markdownContent: '# hi' });
+  it('returns an error, not a success, when the change fails', async () => {
+    core[fn].mockRejectedValue(new Error('UpNote is not running'));
+    expect(await call(tool, params)).toEqual({ text: 'UpNote is not running', isError: true });
+  });
+});
 
-    expect(text).toMatch(/sync could not be confirmed/i);
-    expect(text).toContain('note-1');
+describe('arguments', () => {
+  it('passes the conflict and loss settings through', async () => {
+    await call('upnote_edit_note', { noteId: 'n', markdownContent: 'x', expectedRevision: 7, allowLoss: true });
+    expect(core.editNote).toHaveBeenCalledWith('n', 'x', { expectedRevision: 7, allowLoss: true });
+    await call('upnote_replace_in_note', { noteId: 'n', find: 'a', replace: 'b', replaceAll: true });
+    expect(core.replaceInNote).toHaveBeenCalledWith('n', 'a', 'b', { replaceAll: true, expectedRevision: undefined });
+  });
+
+  it('safe mode never edits the original, and fails for a missing one', async () => {
+    await call('upnote_edit_note', { noteId: 'note-1', markdownContent: 'x', safe: true });
+    expect(core.editNote).not.toHaveBeenCalled();
+    core.getNote.mockReturnValue(null);
+    expect((await call('upnote_edit_note', { noteId: 'z', markdownContent: 'x', safe: true })).isError).toBe(true);
+  });
+});
+
+describe('trash, delete and notebooks', () => {
+  it('confirms each, and reports failures as errors', async () => {
+    expect((await call('upnote_move_to_trash', { noteId: 'n' })).text).toMatch(/Moved note n to the Trash/);
+    expect((await call('upnote_create_notebook', { title: 'N' })).text).toContain('nb-9');
+    core.trashNote.mockRejectedValue(new Error('Could not confirm'));
+    expect((await call('upnote_move_to_trash', { noteId: 'n' })).isError).toBe(true);
+    core.permanentlyDeleteNote.mockImplementation(() => { throw new Error('not in trash'); });
+    expect((await call('upnote_delete_note', { noteId: 'n' })).isError).toBe(true);
+  });
+
+  it('does not claim a permanent delete has reached other devices', async () => {
+    expect((await call('upnote_delete_note', { noteId: 'n' })).text).toMatch(/until UpNote is next restarted/);
+  });
+});
+
+describe('reading', () => {
+  it('returns the revision separately from the content', async () => {
+    expect((await call('upnote_get_note', { noteId: 'note-1' })).text).toBe('# T\n\nbody\nRevision: 7');
+    expect((await call('upnote_get_note', { noteId: 'note-1', format: 'html' })).text).toContain('<h2>T</h2>');
+    expect((await call('upnote_get_note', { noteId: 'note-1', format: 'json' })).text).toContain('"revision": 7');
+  });
+
+  it('flags trashed notes and errors on missing ones', async () => {
+    core.getNote.mockReturnValue({ id: 'n', title: 'T', html: '', revision: null, trashed: 1 });
+    expect((await call('upnote_get_note', { noteId: 'n' })).text).toMatch(/none \(this note is in the Trash\)/);
+    core.getNote.mockReturnValue(null);
+    expect((await call('upnote_get_note', { noteId: 'n' })).isError).toBe(true);
   });
 
   it.each([
-    ['with Markdown', 'upnote_create_note', { title: 'T', markdownContent: '# hi' }],
-    ['without Markdown', 'upnote_create_note', { title: 'T' }],
-    ['without Markdown, with a notebook', 'upnote_create_note', { title: 'T', notebookId: 'nb-1' }],
-    ['as a safe edit', 'upnote_edit_note', { noteId: 'old-1', markdownContent: '# hi', safe: true }],
-  ])('returns an error when a note created %s never appears', async (_case, tool, params) => {
-    core.findRecentNoteByTitle.mockReturnValue(null);
-    core.getNote.mockReturnValue({ id: 'old-1', title: 'T', synced: 1 });
-
-    const { text, isError } = await callToolResult(tool, params);
-
-    expect(isError).toBe(true);
-    expect(text).not.toMatch(/^Created/);
-    expect(text).toMatch(/before retrying/i);
-    expect(text).toMatch(/administrator/i);
-    expect(core.writeNote).not.toHaveBeenCalled();
-    expect(core.assignNoteToNotebook).not.toHaveBeenCalled();
+    ['upnote_list_notebooks', {}], ['upnote_list_notes', {}], ['upnote_search_notes', { query: 'q' }], ['upnote_list_tags', {}],
+    ['upnote_get_bookmarked', {}], ['upnote_list_templates', {}],
+  ])('%s returns JSON', async (tool, params) => {
+    expect(Array.isArray(JSON.parse((await call(tool, params)).text))).toBe(true);
   });
 
-  it('does not count time spent sending the link against the appear timeout', async () => {
-    core.createNote.mockImplementationOnce(() => {
-      const end = Date.now() + 400; // longer than UPNOTE_APPEAR_TIMEOUT_MS
-      while (Date.now() < end) { /* block, as execSync does */ }
-    });
-    core.findRecentNoteByTitle.mockReturnValue('note-1');
-
-    const { text, isError } = await callToolResult('upnote_create_note', { title: 'T' });
-
-    expect(isError).toBe(false);
-    expect(text).toContain('note-1');
-  });
-
-  it('returns the note ID for a title-only note that appears late', async () => {
-    core.findRecentNoteByTitle.mockReturnValueOnce(null).mockReturnValue('note-1');
-
-    const { text, isError } = await callToolResult('upnote_create_note', { title: 'T' });
-
-    expect(isError).toBe(false);
-    expect(text).toContain('note-1');
-  });
-
-  it('assigns a title-only note to its notebook once it appears', async () => {
-    core.findRecentNoteByTitle.mockReturnValue('note-1');
-
-    const text = await callTool('upnote_create_note', { title: 'T', notebookId: 'nb-1' });
-
-    expect(core.assignNoteToNotebook).toHaveBeenCalledWith('note-1', 'nb-1');
-    expect(text).toContain('note-1');
-  });
-
-  it('mentions the upnote:// protocol handler when the note never appears', async () => {
-    core.findRecentNoteByTitle.mockReturnValue(null);
-
-    const text = await callTool('upnote_create_note', { title: 'T', markdownContent: '# hi' });
-
-    expect(text).toMatch(/upnote:\/\//);
-  });
-
-  it('surfaces a failed notebook assignment on the title-only path', async () => {
-    core.findRecentNoteByTitle.mockReturnValue('note-1');
-    core.assignNoteToNotebook.mockImplementation(() => { throw new Error('no such notebook'); });
-
-    const text = await callTool('upnote_create_note', { title: 'T', notebookId: 'nb-1' });
-
-    expect(text).toMatch(/no such notebook/);
-  });
-});
-
-describe('note text — title line', () => {
-  // UpNote re-derives a note's title from the first line of its text on re-save.
   it.each([
-    ['upnote_create_note', { title: 'My title', markdownContent: '**hi** there' }],
-    ['upnote_edit_note', { noteId: 'note-1', markdownContent: '**hi** there' }],
-    ['upnote_edit_note', { noteId: 'note-1', markdownContent: '**hi** there', safe: true }],
-  ])('%s stores the title as the first line of the text (%o)', async (tool, params) => {
-    core.findRecentNoteByTitle.mockReturnValue('note-1');
-    core.getNote.mockReturnValue({ id: 'note-1', title: 'My title', synced: 1 });
-
-    await callTool(tool, params);
-
-    expect(core.writeNote).toHaveBeenCalledWith('note-1', expect.objectContaining({
-      title: 'My title',
-      text: 'My title\nhi there',
-      summary: 'hi there',
-    }));
-  });
-});
-
-describe('upnote_move_to_trash — verification', () => {
-  it('warns when the note is still not trashed afterwards', async () => {
-    core.getNote.mockReturnValue({ id: 'note-1', trashed: 0 });
-
-    const text = await callTool('upnote_move_to_trash', { noteId: 'note-1' });
-
-    expect(text).toMatch(/could not confirm/i);
-  });
-
-  it('skips the PowerShell profile when sending the link', async () => {
-    core.getNote.mockReturnValue({ id: 'note-1', trashed: 1 });
-
-    await callTool('upnote_move_to_trash', { noteId: 'note-1' });
-
-    expect(vi.mocked(execSync).mock.calls[0][0]).toMatch(/^powershell -NoProfile /);
-  });
-
-  it('confirms plainly when the note did move to trash', async () => {
-    core.getNote.mockReturnValue({ id: 'note-1', trashed: 1 });
-
-    const text = await callTool('upnote_move_to_trash', { noteId: 'note-1' });
-
-    expect(text).toMatch(/trash/i);
-    expect(text).not.toMatch(/could not confirm/i);
+    ['upnote_open_note', { noteId: 'n' }, 'openNote'], ['upnote_open_notebook', { notebookId: 'n' }, 'openNotebook'],
+    ['upnote_search_ui', { query: 'q' }, 'searchUi'], ['upnote_view_tag', { tagName: 't' }, 'viewTag'],
+    ['upnote_view_filter', { filterId: 'f' }, 'viewFilter'],
+  ] as const)('%s opens UpNote', async (tool, params, fn) => {
+    await call(tool, params);
+    expect(core[fn]).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('upnote_diagnose', () => {
-  it('reports the UpNote dataVersion', async () => {
-    const text = await callTool('upnote_diagnose');
-    expect(text).toMatch(/dataVersion/i);
+  it('reports a healthy setup', async () => {
+    const { text } = await call('upnote_diagnose');
+    expect(text).toMatch(/dataVersion: 17/);
+    expect(text).toMatch(/UpNote app: running$/m);
+    expect(text).toMatch(/waiting to upload: 0/);
+  });
+
+  it('points out the problems that make edits fail', async () => {
+    core.isUpNoteElevated.mockReturnValue(true);
+    core.countUnsyncedNotes.mockReturnValue(2);
+    core.readSyncRejections.mockReturnValue({ count: 20, latest: 'Dec 28' });
+    const { text } = await call('upnote_diagnose');
+    expect(text).toMatch(/as administrator/);
+    expect(text).toMatch(/waiting to upload: 2/);
+    expect(text).toMatch(/20, latest Dec 28/);
+    core.isUpNoteRunning.mockReturnValue(false);
+    expect((await call('upnote_diagnose')).text).toMatch(/NOT RUNNING/);
+  });
+
+  it('keeps reporting when one check fails', async () => {
+    core.listNotebooks.mockImplementationOnce(() => { throw new Error('schema drift'); });
+    core.readSyncRejections.mockImplementationOnce(() => { throw new Error('locked'); });
+    core.getDbPath.mockImplementationOnce(() => { throw new Error('missing'); });
+    core.getDataVersion.mockReturnValueOnce(99);
+    const { text } = await call('upnote_diagnose');
+    expect(text).toMatch(/schema drift/);
+    expect(text).toMatch(/locked/);
+    expect(text).toMatch(/NOT FOUND/);
+    expect(text).toMatch(/has not been validated/);
   });
 });

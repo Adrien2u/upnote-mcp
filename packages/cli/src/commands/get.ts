@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { getNote, htmlToMarkdown } from '@upnote/core';
+import { getNote, noteToMarkdown } from '@upnote/core';
 
 export function registerGetCommand(program: Command): void {
   program
@@ -22,8 +22,7 @@ export function registerGetCommand(program: Command): void {
           break;
         case 'md':
         default:
-          console.log(`# ${note.title}\n`);
-          console.log(htmlToMarkdown(note.html));
+          console.log(noteToMarkdown(note));
           break;
       }
     });

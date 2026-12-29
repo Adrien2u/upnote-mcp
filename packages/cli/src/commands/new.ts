@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { createNote } from '@upnote/core';
+import { createNoteVerified } from '@upnote/core';
 
 export function registerNewCommand(program: Command): void {
   program
@@ -9,13 +9,19 @@ export function registerNewCommand(program: Command): void {
     .option('--notebook <id>', 'Target notebook ID')
     .option('--content <markdown>', 'Note content in Markdown')
     .option('--new-window', 'Open note in a new window')
-    .action((opts: { title: string; notebook?: string; content?: string; newWindow?: boolean }) => {
-      createNote({
-        title: opts.title,
-        markdownContent: opts.content,
-        notebookId: opts.notebook,
-        newWindow: opts.newWindow,
-      });
-      console.log(`Created note "${opts.title}" in UpNote.`);
+    .action(async (opts: { title: string; notebook?: string; content?: string; newWindow?: boolean }) => {
+      try {
+        const result = await createNoteVerified({
+          title: opts.title,
+          markdown: opts.content,
+          notebookId: opts.notebook,
+          newWindow: opts.newWindow,
+        });
+        console.log(`Created note "${result.title}" in UpNote (id: ${result.noteId}).`);
+        for (const warning of result.warnings) console.warn(`Warning: ${warning}`);
+      } catch (err) {
+        console.error((err as Error).message);
+        process.exitCode = 1;
+      }
     });
 }

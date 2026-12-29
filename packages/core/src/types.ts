@@ -82,6 +82,12 @@ export interface NoteUpdate {
   summary: string | null;
 }
 
+/** Everything UpNote derives from a note's HTML, ready to store. */
+export interface NoteContent extends NoteUpdate {
+  /** 1 when the note has an open checkbox. */
+  hasTodo: number;
+}
+
 export interface NoteSummary {
   id: string;
   title: string;

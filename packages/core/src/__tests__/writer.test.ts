@@ -1,122 +1,85 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// Mock child_process so no actual URLs are opened during tests
-vi.mock('child_process', () => ({
-  execSync: vi.fn(),
-}));
+// Never open a real link in tests.
+const cp = vi.hoisted(() => ({ spawnSync: vi.fn(), execFileSync: vi.fn() }));
+const app = vi.hoisted(() => ({ isUpNoteRunning: vi.fn() }));
+vi.mock('child_process', () => cp);
+vi.mock('../app.js', () => app);
 
-import { execSync } from 'child_process';
-import { createNote, openNote, createNotebook, openNotebook, searchUi, viewTag, viewFilter } from '../writer.js';
-
-const mockExec = execSync as ReturnType<typeof vi.fn>;
+import {
+  createNote, openNote, createNotebook, openNotebook, searchUi, viewTag, viewFilter, moveToTrash, restoreNote,
+} from '../writer.js';
 
 beforeEach(() => {
-  mockExec.mockClear();
+  cp.spawnSync.mockReset().mockReturnValue({ status: 0 });
+  cp.execFileSync.mockReset();
+  app.isUpNoteRunning.mockReturnValue(true);
+  vi.stubEnv('UPNOTE_EXE', process.execPath); // any file that exists
 });
 
-function getCapturedUrl(): string {
-  const call = mockExec.mock.calls[0][0] as string;
-  // Extract the URL from: powershell -Command "Start-Process '<url>'"
-  const match = call.match(/Start-Process '(.+?)'/);
-  if (!match) throw new Error(`Could not parse URL from: ${call}`);
-  return match[1];
-}
+afterEach(() => vi.unstubAllEnvs());
+
+const getCapturedUrl = (): string => (cp.spawnSync.mock.calls[0][1] as string[])[0];
+
+describe('sending links', () => {
+  it('hands the link straight to the running app, with no shell to cut it short', () => {
+    createNote({ title: 'T', text: 'x'.repeat(20000) });
+    expect(cp.spawnSync).toHaveBeenCalledTimes(1);
+    expect(cp.spawnSync.mock.calls[0][0]).toBe(process.execPath);
+    expect(cp.spawnSync.mock.calls[0][2]).not.toHaveProperty('shell');
+    expect(getCapturedUrl()).toContain('x'.repeat(20000));
+  });
+
+  it('reports a failed send', () => {
+    cp.spawnSync.mockReturnValue({ error: new Error('ETIMEDOUT') });
+    expect(() => openNote({ noteId: 'n' })).toThrow(/ETIMEDOUT/);
+  });
+
+  it.each([
+    ['UpNote is closed', () => app.isUpNoteRunning.mockReturnValue(false)],
+    ['UpNote is installed elsewhere', () => vi.stubEnv('UPNOTE_EXE', 'C:/nope/UpNote.exe')],
+  ])('uses the protocol handler when %s, keeping the link out of the command', (_name, arrange) => {
+    arrange();
+    openNote({ noteId: "a';calc;'" });
+    const [exe, args, opts] = cp.execFileSync.mock.calls[0] as [string, string[], { env: Record<string, string> }];
+    expect(exe).toBe('powershell');
+    expect(args).toContain('-NoProfile');
+    expect(args.join(' ')).not.toContain('calc');
+    expect(opts.env.UPNOTE_LINK).toContain('openNote?noteId=');
+  });
+
+  it('explains a missing protocol handler', () => {
+    app.isUpNoteRunning.mockReturnValue(false);
+    cp.execFileSync.mockImplementation(() => { throw new Error('x'); });
+    expect(() => openNote({ noteId: 'n' })).toThrow(/protocol handler/);
+  });
+});
 
 describe('createNote', () => {
-  it('builds upnote://x-callback-url/note/new URL', () => {
-    createNote({ title: 'Test Note' });
-    expect(getCapturedUrl()).toContain('upnote://x-callback-url/note/new');
+  it('sends a bare title', () => {
+    createNote({ title: 'Q&A / Notes', newWindow: false });
+    expect(getCapturedUrl()).toBe('upnote://x-callback-url/note/new?title=Q%26A%20%2F%20Notes');
   });
 
-  it('URL-encodes the title parameter', () => {
-    createNote({ title: 'Hello World' });
-    expect(getCapturedUrl()).toContain('title=Hello%20World');
-  });
-
-  it('includes text parameter when content provided', () => {
-    createNote({ title: 'T', markdownContent: '**bold**' });
-    const url = getCapturedUrl();
-    expect(url).toContain('text=');
-    expect(url).toContain(encodeURIComponent('**bold**'));
-  });
-
-  it('does not include notebookId (removed in UpNote v1101+ URL scheme)', () => {
-    createNote({ title: 'T' });
-    expect(getCapturedUrl()).not.toContain('notebookId');
-  });
-
-  it('omits notebookId when not provided', () => {
-    createNote({ title: 'T' });
-    expect(getCapturedUrl()).not.toContain('notebookId');
-  });
-
-  it('includes newWindow=true when set', () => {
-    createNote({ title: 'T', newWindow: true });
-    expect(getCapturedUrl()).toContain('newWindow=true');
-  });
-
-  it('omits newWindow when false', () => {
-    createNote({ title: 'T', newWindow: false });
-    expect(getCapturedUrl()).not.toContain('newWindow');
-  });
-
-  it('calls execSync exactly once', () => {
-    createNote({ title: 'T' });
-    expect(mockExec).toHaveBeenCalledTimes(1);
-  });
-
-  it('skips the PowerShell profile, which can take many seconds to load', () => {
-    createNote({ title: 'Test' });
-    expect(mockExec.mock.calls[0][0]).toMatch(/^powershell -NoProfile /);
-  });
-
-  it('uses powershell Start-Process', () => {
-    createNote({ title: 'T' });
-    const cmd = mockExec.mock.calls[0][0] as string;
-    expect(cmd).toContain('powershell');
-    expect(cmd).toContain('Start-Process');
-  });
-
-  it('handles special characters in title', () => {
-    createNote({ title: 'Q&A / Notes' });
-    const url = getCapturedUrl();
-    expect(url).toContain('title=');
-    // Ensure it's URL-encoded (& becomes %26)
-    expect(url).toContain('%26');
+  it('uses the documented markdown, notebook and new_window parameters', () => {
+    createNote({ title: 'T', text: '**b**', notebookTitle: 'My Life', newWindow: true });
+    expect(getCapturedUrl()).toBe(
+      'upnote://x-callback-url/note/new?title=T&text=**b**&markdown=true&notebook=My%20Life&new_window=true'
+    );
   });
 });
 
-describe('openNote', () => {
-  it('builds upnote://x-callback-url/openNote URL', () => {
-    openNote({ noteId: 'note-abc' });
-    expect(getCapturedUrl()).toContain('upnote://x-callback-url/openNote');
-  });
-
-  it('includes noteId parameter', () => {
-    openNote({ noteId: 'note-xyz-123' });
-    expect(getCapturedUrl()).toContain('noteId=note-xyz-123');
-  });
-
-  it('includes newWindow=true when set', () => {
-    openNote({ noteId: 'note-abc', newWindow: true });
-    expect(getCapturedUrl()).toContain('newWindow=true');
-  });
-
-  it('omits newWindow when false', () => {
-    openNote({ noteId: 'note-abc', newWindow: false });
-    expect(getCapturedUrl()).not.toContain('newWindow');
-  });
-});
-
-describe('createNotebook', () => {
-  it('builds upnote://x-callback-url/createNotebook URL', () => {
-    createNotebook('My Notebook');
-    expect(getCapturedUrl()).toContain('upnote://x-callback-url/createNotebook');
-  });
-
-  it('URL-encodes notebook title', () => {
-    createNotebook('My Notebook');
-    expect(getCapturedUrl()).toContain('title=My%20Notebook');
+describe('other links', () => {
+  it.each([
+    ['openNote?noteId=n1', () => openNote({ noteId: 'n1' })],
+    ['openNote?noteId=n1&new_window=true', () => openNote({ noteId: 'n1', newWindow: true })],
+    ['note/moveToTrash?noteId=n1', () => moveToTrash('n1')],
+    ['note/restore?noteId=n1', () => restoreNote('n1')],
+    ['notebook/new?title=My%20Notebook', () => createNotebook('My Notebook')],
+    ['view?action=search&query=hello%20world', () => searchUi('hello world')],
+  ])('builds %s', (expected, send) => {
+    send();
+    expect(getCapturedUrl()).toBe(`upnote://x-callback-url/${expected}`);
   });
 });
 
@@ -129,18 +92,6 @@ describe('openNotebook', () => {
   it('includes notebookId', () => {
     openNotebook('nb-xyz');
     expect(getCapturedUrl()).toContain('notebookId=nb-xyz');
-  });
-});
-
-describe('searchUi', () => {
-  it('builds upnote://x-callback-url/search URL', () => {
-    searchUi('my query');
-    expect(getCapturedUrl()).toContain('upnote://x-callback-url/search');
-  });
-
-  it('URL-encodes the search query', () => {
-    searchUi('hello world');
-    expect(getCapturedUrl()).toContain('query=hello%20world');
   });
 });
 
