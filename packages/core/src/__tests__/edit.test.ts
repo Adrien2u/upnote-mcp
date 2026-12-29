@@ -20,19 +20,20 @@ import { createTestDb, FAKE_NOTEBOOK_ID_1 as NB1, FAKE_NOTEBOOK_ID_2 as NB2, FAK
 let db: Database.Database;
 let dir: string;
 let created = 0;
+let uploads = 1000;
 
 function useWorkingApp(): void {
   app.moveToTrash.mockImplementation((id: string) => {
     db.prepare('UPDATE notes SET trashed=1, synced=0, revision=COALESCE(revision,0)+1 WHERE id=?').run(id);
   });
   app.restoreNote.mockImplementation((id: string) => {
-    db.prepare('UPDATE notes SET trashed=0, synced=1, revision=revision+1 WHERE id=?').run(id);
+    db.prepare('UPDATE notes SET trashed=0, synced=1, syncedAt=?, revision=revision+1 WHERE id=?').run(++uploads, id);
   });
   app.createNote.mockImplementation((o: { title: string; text?: string; notebookTitle?: string }) => {
     const id = `new-${++created}`;
-    db.prepare(`INSERT INTO notes (id,title,html,text,synced,trashed,deleted,revision,createdAt,updatedAt,pinned,bookmarked,isTemplate)
-      VALUES (?,?,?,?,1,0,0,1,?,?,0,0,0)`)
-      .run(id, o.title, `<h2>${o.title}</h2><div>${o.text ?? ''}</div>`, `${o.title}\n${o.text ?? ''}`, Date.now(), Date.now());
+    db.prepare(`INSERT INTO notes (id,title,html,text,synced,trashed,deleted,revision,createdAt,updatedAt,syncedAt,pinned,bookmarked,isTemplate)
+      VALUES (?,?,?,?,1,0,0,1,?,?,?,0,0,0)`)
+      .run(id, o.title, `<h2>${o.title}</h2><div>${o.text ?? ''}</div>`, `${o.title}\n${o.text ?? ''}`, Date.now(), Date.now(), ++uploads);
     const nb = db.prepare('SELECT id FROM notebooks WHERE title=?').get(o.notebookTitle ?? null) as { id: string } | undefined;
     if (nb) {
       const ids = JSON.parse((db.prepare('SELECT content FROM lists WHERE id=?').get(`notebooks_${nb.id}`) as { content: string } | undefined)?.content ?? '[]');
@@ -48,6 +49,7 @@ beforeEach(() => {
     vi.stubEnv(`UPNOTE_${n}_TIMEOUT_MS`, '60');
     vi.stubEnv(`UPNOTE_${n}_POLL_MS`, '5');
   }
+  vi.stubEnv('UPNOTE_SETTLE_MS', '30');
   db = createTestDb();
   __setTestDb(db);
   db.prepare('UPDATE notes SET revision=3').run();
@@ -92,6 +94,23 @@ describe('editNote', () => {
       db.prepare('UPDATE notes SET trashed=0, revision=revision+1 WHERE id=?').run(id);
     });
     expect((await editNote(N1, 'x')).status).toBe('saved-locally');
+  });
+
+  it('does not take a "synced" mark as an upload when the upload time is still the old one', async () => {
+    db.prepare('UPDATE notes SET syncedAt=500 WHERE id=?').run(N1);
+    app.restoreNote.mockImplementation((id: string) => {
+      db.prepare('UPDATE notes SET trashed=0, synced=1, revision=revision+1 WHERE id=?').run(id);
+    });
+    expect((await editNote(N1, 'x')).status).toBe('saved-locally');
+  });
+
+  it('fails when the edit is undone moments after it was uploaded', async () => {
+    const before = getNote(N1)!;
+    app.restoreNote.mockImplementation((id: string) => {
+      db.prepare('UPDATE notes SET trashed=0, synced=1, syncedAt=?, revision=revision+1 WHERE id=?').run(++uploads, id);
+      setTimeout(() => db.prepare('UPDATE notes SET html=?, text=? WHERE id=?').run(before.html, before.text, id), 15);
+    });
+    await expect(editNote(N1, 'x')).rejects.toThrow(/different content/i);
   });
 
   it('puts the original back and fails when UpNote ignores the link', async () => {
@@ -237,6 +256,82 @@ describe('createNoteVerified', () => {
     const r = await createNoteVerified({ title: 'N', markdown: 'hi', notebookId: NB2 });
     expect(r.status).toBe('saved-locally');
     expect(r.warnings.join(' ')).toMatch(/notebook.*content/is);
+  });
+});
+
+describe('createNoteVerified, checking that the note really arrived', () => {
+  // Seen live when UpNote woke up and uploaded the same new note twice.
+  const markSyncedWithoutTime = () => db.prepare("UPDATE notes SET syncedAt=-1 WHERE id LIKE 'new-%'").run();
+  const createLike = (after: (id: string) => void) => {
+    const create = app.createNote.getMockImplementation()!;
+    app.createNote.mockImplementation((o) => { create(o); after(`new-${created}`); });
+  };
+
+  it('has UpNote save the note again when it is marked synced without an upload time', async () => {
+    createLike(markSyncedWithoutTime);
+    const r = await createNoteVerified({ title: 'N', markdown: 'hi' });
+    expect(app.restoreNote).toHaveBeenCalledTimes(1);
+    expect(r).toMatchObject({ status: 'synced', revision: 3, warnings: [] });
+    expect(getNote(r.noteId)!.text).toBe('N\nhi');
+  });
+
+  it('does not save a note again when its upload time is there', async () => {
+    await createNoteVerified({ title: 'N', markdown: 'hi' });
+    expect(app.moveToTrash).not.toHaveBeenCalled();
+  });
+
+  it('keeps the note and says the upload is unconfirmed when saving again fails', async () => {
+    createLike(markSyncedWithoutTime);
+    app.moveToTrash.mockImplementation(() => {});
+    const r = await createNoteVerified({ title: 'N', markdown: 'hi' });
+    expect(r.status).toBe('saved-locally');
+    expect(getNote(r.noteId)).toMatchObject({ trashed: 0, text: 'N\nhi' });
+  });
+
+  it('fails, naming the note, when it disappears moments after it was uploaded', async () => {
+    createLike((id) => setTimeout(() => db.prepare('UPDATE notes SET deleted=1 WHERE id=?').run(id), 15));
+    await expect(createNoteVerified({ title: 'N', markdown: 'hi' })).rejects.toThrow(/new-\d+.*disappeared/is);
+  });
+
+  it('names the first line that is missing from the saved note', async () => {
+    createLike((id) => db.prepare("UPDATE notes SET text='N\nfirst line' WHERE id=?").run(id));
+    const r = await createNoteVerified({ title: 'N', markdown: 'first line\n\n- second **line**\n- third' });
+    expect(r.warnings.join()).toMatch(/2 line\(s\).*"second line"/);
+  });
+
+  it('accepts text that UpNote spaces differently', async () => {
+    createLike((id) => db.prepare('UPDATE notes SET text=? WHERE id=?').run('N\na\nb\u00a0c\n1\n2', id));
+    const r = await createNoteVerified({ title: 'N', markdown: '| a | b c |\n| --- | --- |\n| 1 | 2 |' });
+    expect(r.warnings).toEqual([]);
+  });
+
+  it.each([
+    ['text that looks like a tag', 'Use Vec<String> or <name> here', 'Use Vec<String> or <name> here'],
+    ['a link that could run code', '[click](javascript:alert(1))', 'click'],
+  ])('converts %s itself, because UpNote would drop or keep it unchecked', async (_name, markdown, visible) => {
+    const r = await createNoteVerified({ title: 'N', markdown });
+    expect(app.createNote).toHaveBeenCalledWith(expect.objectContaining({ text: undefined }));
+    const saved = getNote(r.noteId)!;
+    expect(saved.text).toBe(`N\n${visible}`);
+    expect(saved.html).not.toMatch(/javascript:|<name>/i);
+    expect(r.warnings).toEqual([]);
+  });
+
+  it('does not take the upload of the empty note as the upload of its content', async () => {
+    app.restoreNote.mockImplementation((id: string) => {
+      db.prepare('UPDATE notes SET trashed=0, synced=1, revision=revision+1 WHERE id=?').run(id);
+    });
+    expect((await createNoteVerified({ title: 'N', markdown: 'a <name> b' })).status).toBe('saved-locally');
+  });
+
+  it('says the note exists when its content could not be added, so it is not created twice', async () => {
+    app.moveToTrash.mockImplementation(() => {});
+    await expect(createNoteVerified({ title: 'N', markdown: 'a <name> b' })).rejects.toThrow(/new-\d+.*exists.*do not create it again/is);
+  });
+
+  it('lets UpNote convert code and safe tags', async () => {
+    await createNoteVerified({ title: 'N', markdown: '`Vec<String>` and <u>this</u>\n\n```\n<b>\n```' });
+    expect(app.createNote).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('Vec<String>') }));
   });
 });
 

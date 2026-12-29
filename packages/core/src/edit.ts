@@ -2,9 +2,9 @@ import { isUpNoteRunning } from './app.js';
 import {
   findNotebookIdByTitle, findNotesLinkingTo, findRecentNoteByTitle, getNote, listNotebooks, notebookIdsOf, writeNoteContent,
 } from './db.js';
-import { markdownToHtml } from './html.js';
+import { markdownToHtml, needsFiltering } from './html.js';
 import {
-  buildNoteHtml, describeNote, findContentLoss, hasTextColors, replaceTextInHtml, stripLeadingTitle,
+  buildNoteHtml, describeNote, findContentLoss, findMissingLines, hasTextColors, replaceTextInHtml, stripLeadingTitle,
 } from './note-html.js';
 import { backupNote, sleep, timeoutMs, withEditLock } from './storage.js';
 import type { Note, NoteContent } from './types.js';
@@ -39,7 +39,7 @@ export interface EditOptions {
 }
 
 type Phase = 'APPEAR' | 'TRASH' | 'RESTORE' | 'SYNC';
-const PHASE_TIMEOUTS: Record<Phase, number> = { APPEAR: 8000, TRASH: 6000, RESTORE: 5000, SYNC: 10_000 };
+const PHASE_TIMEOUTS: Record<Phase, number> = { APPEAR: 20_000, TRASH: 6000, RESTORE: 5000, SYNC: 10_000 };
 
 async function waitUntil(phase: Phase, check: () => boolean): Promise<boolean> {
   const poll = timeoutMs(`UPNOTE_${phase}_POLL_MS`, 150);
@@ -50,6 +50,17 @@ async function waitUntil(phase: Phase, check: () => boolean): Promise<boolean> {
     await sleep(poll);
   }
 }
+
+/**
+ * UpNote records a new upload time each time its server accepts a note. The
+ * `synced` mark alone is not proof: it has been seen without an upload time.
+ */
+function isUploaded(note: Note | null, previousUpload: number | null): boolean {
+  return note?.synced === 1 && (note.syncedAt ?? 0) > 0 && note.syncedAt !== previousUpload;
+}
+
+/** Give UpNote time to undo or drop a change, so that the check that follows is of what lasted. */
+const settle = (): Promise<void> => sleep(timeoutMs('UPNOTE_SETTLE_MS', 1500));
 
 function requireRunning(): void {
   if (!isUpNoteRunning()) throw new Error('UpNote is not running, so nothing was changed. Open UpNote and try again.');
@@ -134,15 +145,16 @@ async function applyHtml(note: Note, html: string): Promise<SaveResult> {
     );
   }
 
-  const synced = await waitUntil('SYNC', () => getNote(note.id)?.synced === 1);
+  await waitUntil('SYNC', () => isUploaded(getNote(note.id), note.syncedAt));
+  await settle();
   const saved = getNote(note.id);
-  if (!saved || (saved.html !== html && describeNote(saved.html).text !== content.text)) {
+  if (!saved || saved.trashed || (saved.html !== html && describeNote(saved.html).text !== content.text)) {
     throw new Error(`UpNote saved different content than the edit to "${note.title}". Check the note in UpNote. ${backupHint}`);
   }
   return {
     noteId: note.id,
     title: saved.title,
-    status: synced ? 'synced' : 'saved-locally',
+    status: isUploaded(saved, note.syncedAt) ? 'synced' : 'saved-locally',
     revision: saved.revision,
     warnings: describeSideEffects(note, notebooks, saved),
     backupPath,
@@ -234,6 +246,34 @@ export interface CreateOptions {
   newWindow?: boolean;
 }
 
+/**
+ * Wait for a new note's upload. When UpNote wakes up it can upload the same new
+ * note twice; the second is refused and leaves no upload time. Saving the note
+ * once more settles whether it arrived. Returns a warning if that fails.
+ */
+async function confirmNewUpload(noteId: string): Promise<string[]> {
+  await waitUntil('SYNC', () => getNote(noteId)?.synced === 1);
+  await settle();
+  const note = getNote(noteId);
+  if (note?.synced !== 1 || note.trashed || isUploaded(note, null)) return [];
+  try {
+    await applyHtml(note, note.html);
+    return [];
+  } catch (err) {
+    return [`The upload could not be confirmed: ${(err as Error).message}`];
+  }
+}
+
+async function fillNewNote(noteId: string, title: string, bodyHtml: string): Promise<SaveResult> {
+  try {
+    return await applyHtml(requireEditable(noteId), buildNoteHtml(title, bodyHtml));
+  } catch (err) {
+    throw new Error(
+      `Note "${title}" (${noteId}) exists, but its content could not be added. Do not create it again; edit it instead. ${(err as Error).message}`
+    );
+  }
+}
+
 async function createAndConfirm(opts: CreateOptions): Promise<SaveResult> {
   requireRunning();
   const title = opts.title.replace(/\s+/g, ' ').trim();
@@ -241,9 +281,10 @@ async function createAndConfirm(opts: CreateOptions): Promise<SaveResult> {
   const notebookTitle = opts.notebookId ? notebookTitleFor(opts.notebookId) : undefined;
   const text = stripLeadingTitle(opts.markdown ?? '', title) || undefined;
   const fitsInLink = encodeURIComponent(`${text ?? ''}${title}${notebookTitle ?? ''}`).length <= MAX_LINK_TEXT;
+  const sendText = fitsInLink && !needsFiltering(text ?? '');
 
   const since = Date.now() - 1000;
-  createNote({ title, text: fitsInLink ? text : undefined, notebookTitle, newWindow: opts.newWindow });
+  createNote({ title, text: sendText ? text : undefined, notebookTitle, newWindow: opts.newWindow });
   let noteId: string | null = null;
   if (!(await waitUntil('APPEAR', () => (noteId = findRecentNoteByTitle(title, since)) !== null)) || !noteId) {
     throw new Error(
@@ -253,22 +294,36 @@ async function createAndConfirm(opts: CreateOptions): Promise<SaveResult> {
   }
   const id: string = noteId;
   const inNotebook = !opts.notebookId || (await waitUntil('APPEAR', () => notebookIdsOf(id).includes(opts.notebookId!)));
-  let synced = await waitUntil('SYNC', () => getNote(id)?.synced === 1);
+  const bodyHtml = await markdownToHtml(text ?? '');
 
-  if (text && !fitsInLink) {
-    const filled = await applyHtml(requireEditable(id), buildNoteHtml(title, await markdownToHtml(text)));
-    synced = filled.status === 'synced';
+  let uploadWarnings: string[] = [];
+  let status: SaveStatus | undefined;
+  if (text && !sendText) {
+    // Let UpNote finish saving the empty note, so the two saves do not collide.
+    await waitUntil('SYNC', () => getNote(id)?.synced === 1);
+    ({ status } = await fillNewNote(id, title, bodyHtml));
+  } else {
+    uploadWarnings = await confirmNewUpload(id);
   }
   const saved = getNote(id);
-  const hasBody = !text || (saved?.text ?? '').trim().length > title.length;
+  if (!saved || saved.trashed) {
+    throw new Error(
+      `Note "${title}" (${id}) was created but then ${saved ? 'ended up in the Trash' : 'disappeared'}. ` +
+      ['Check UpNote before creating it again.', ...uploadWarnings].join(' ')
+    );
+  }
+  const missing = findMissingLines(bodyHtml, saved.text);
   return {
     noteId: id,
     title,
-    status: synced ? 'synced' : 'saved-locally',
-    revision: saved?.revision ?? null,
+    status: status ?? (isUploaded(saved, null) ? 'synced' : 'saved-locally'),
+    revision: saved.revision,
     warnings: [
       ...(inNotebook ? [] : [`The note was not seen in notebook ${opts.notebookId}.`]),
-      ...(hasBody ? [] : ['The note content was not seen in UpNote; read the note back to check it.']),
+      ...(missing.length === 0 ? [] : [
+        `The saved note content is missing ${missing.length} line(s), starting with "${missing[0]!.slice(0, 80)}". Read the note back to check it.`,
+      ]),
+      ...uploadWarnings,
     ],
   };
 }

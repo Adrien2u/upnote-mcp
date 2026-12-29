@@ -64,7 +64,7 @@ export function registerWriteTools(server: McpServer): void {
 
   server.tool(
     'upnote_edit_note',
-    'Replace the whole body of an existing note with new Markdown. The note keeps its ID, title, notebooks and links. For small changes prefer upnote_append_to_note or upnote_replace_in_note, which keep all existing formatting. The result is checked, and an error means the edit did not go through as asked. Takes about 5 seconds; UpNote must be running.',
+    'Replace the whole body of an existing note with new Markdown. The note keeps its ID, title, notebooks and links. For small changes prefer upnote_append_to_note or upnote_replace_in_note, which keep all existing formatting. The result is checked, and an error means the edit did not go through as asked. Takes about 7 seconds; UpNote must be running.',
     {
       noteId,
       markdownContent: z.string().min(1).describe('The complete new body in Markdown; anything left out is removed. A leading heading that repeats the title is dropped.'),

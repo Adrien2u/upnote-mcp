@@ -2,7 +2,7 @@
 
 > Unofficial CLI and MCP server for [UpNote](https://getupnote.com) — read, search, create, and edit notes from the terminal or Claude.
 
-[![Tests](https://img.shields.io/badge/tests-294%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-308%20passing-brightgreen)](#testing)
 [![Node](https://img.shields.io/badge/node-%3E%3D22-blue)](https://nodejs.org)
 [![Platform](https://img.shields.io/badge/platform-Windows-blue)](#requirements)
 [![MCP](https://img.shields.io/badge/MCP-compatible-purple)](https://modelcontextprotocol.io)
@@ -34,7 +34,7 @@ UpNote has no official API. This project reverse-engineers the local SQLite data
 | Operation | Method | UpNote Required? |
 |-----------|--------|-----------------|
 | Read notes, notebooks, tags | Direct SQLite query (temp copy, read-only) | No |
-| Create note | `note/new` link with `markdown` and `notebook`, then confirmed in SQLite. A body too long for a link is added with an edit | Yes |
+| Create note | `note/new` link with `markdown` and `notebook`, then confirmed in SQLite. A body too long for a link, or with raw HTML or unsafe links, is added with an edit | Yes |
 | Create notebook, move to Trash | UpNote link, then confirmed in SQLite | Yes |
 | Edit, append, replace | SQLite write → trash and restore links, so UpNote saves and uploads it → confirmed in SQLite | Yes |
 | Move to another notebook | Checked copy in the target notebook → original to the Trash | Yes |
@@ -42,7 +42,7 @@ UpNote has no official API. This project reverse-engineers the local SQLite data
 
 **Read operations work even when UpNote is closed.** The database is copied to a temp file before each query so there is no lock contention with the running app.
 
-### Why an edit takes about five seconds
+### Why an edit takes about seven seconds
 
 UpNote has no edit link, and it does not notice direct database writes: it neither uploads them nor raises the note's `revision`, and **it throws them away the next time it starts**. It does re-save a note from the database when that note is trashed or restored. So each edit:
 
@@ -50,7 +50,9 @@ UpNote has no edit link, and it does not notice direct database writes: it neith
 2. refuses if UpNote is closed, or if the note is in the Trash, shared, or changed since you read it;
 3. backs up the note to `%LOCALAPPDATA%\upnote-mcp\backups` (newest 50, unencrypted);
 4. writes the new content, then trashes and restores the note through UpNote's own links;
-5. waits until UpNote has uploaded it, and checks the content.
+5. waits until UpNote records a new upload time, pauses, and checks that the content is still there.
+
+New notes are checked the same way: every line sent must be in the saved note, and the upload must have a recorded time. If UpNote marks a new note as synced without one, the note is saved once more to settle it.
 
 The note keeps its ID, notebooks, pin and links. If UpNote does not react, the original content is put back and the tool returns an error. If the note reaches the Trash but does not come back, the error says so and names the backup.
 
@@ -297,7 +299,7 @@ Each result is one of:
 
 ## Formatting Support
 
-Creating and editing (`--content` / `markdownContent`) accept Markdown. UpNote converts it for new notes; this project converts it for edits, and for new notes too long for a link.
+Creating and editing (`--content` / `markdownContent`) accept Markdown. UpNote converts it for most new notes. This project converts it for edits, and for new notes that are too long for a link, contain raw HTML, or have unsafe links. UpNote's own converter silently drops text that looks like a tag, such as `Vec<String>`.
 
 | Feature | Syntax |
 |---------|--------|
@@ -346,10 +348,11 @@ Edit path:   CLI / MCP  →  @upnote/core  →  upnote.sqlite3  →  trash + res
 
 | Variable | Default | Controls |
 |---|---|---|
-| `UPNOTE_APPEAR_TIMEOUT_MS` | `8000` | Waiting for a new note or notebook to appear |
+| `UPNOTE_APPEAR_TIMEOUT_MS` | `20000` | Waiting for a new note or notebook to appear |
 | `UPNOTE_TRASH_TIMEOUT_MS` | `6000` | Waiting for a note to reach the Trash |
 | `UPNOTE_RESTORE_TIMEOUT_MS` | `5000` | Waiting for it to come back (tried 3 times) |
 | `UPNOTE_SYNC_TIMEOUT_MS` | `10000` | Waiting for UpNote to upload it |
+| `UPNOTE_SETTLE_MS` | `1500` | Pause before the final check that a change lasted |
 | `UPNOTE_LOCK_TIMEOUT_MS` | `60000` | Waiting for another edit to finish |
 
 `UPNOTE_DATA_DIR` changes where backups and the lock are kept.

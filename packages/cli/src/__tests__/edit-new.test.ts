@@ -53,6 +53,11 @@ describe('edit', () => {
 });
 
 describe('new', () => {
+  it('says whether the upload was confirmed', async () => {
+    expect(await run('new', '--title', 'T')).toMatch(/uploaded/);
+    core.createNoteVerified.mockResolvedValue({ ...saved, status: 'saved-locally' });
+    expect(await run('new', '--title', 'T')).toMatch(/not confirmed/);
+  });
   it('passes the notebook and content on', async () => {
     expect(await run('new', '--title', 'T', '--notebook', 'nb', '--content', 'x')).toMatch(/id: n1/);
     expect(core.createNoteVerified).toHaveBeenCalledWith({ title: 'T', markdown: 'x', notebookId: 'nb', newWindow: undefined });

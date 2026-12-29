@@ -18,6 +18,7 @@ export function registerNewCommand(program: Command): void {
           newWindow: opts.newWindow,
         });
         console.log(`Created note "${result.title}" in UpNote (id: ${result.noteId}).`);
+        console.log(result.status === 'synced' ? 'UpNote uploaded it.' : 'Saved on this PC; the upload was not confirmed in time.');
         for (const warning of result.warnings) console.warn(`Warning: ${warning}`);
       } catch (err) {
         console.error((err as Error).message);
