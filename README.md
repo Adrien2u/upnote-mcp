@@ -2,7 +2,7 @@
 
 > Unofficial CLI and MCP server for [UpNote](https://getupnote.com) — read, search, create, and edit notes from the terminal or Claude.
 
-[![Tests](https://img.shields.io/badge/tests-269%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-299%20passing-brightgreen)](#testing)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-blue)](https://nodejs.org)
 [![Platform](https://img.shields.io/badge/platform-Windows-blue)](#requirements)
 [![MCP](https://img.shields.io/badge/MCP-compatible-purple)](https://modelcontextprotocol.io)

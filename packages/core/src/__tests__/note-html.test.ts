@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import domino from '@mixmark-io/domino';
 import {
   buildNoteHtml, describeNote, findContentLoss, noteToMarkdown, replaceTextInHtml, stripLeadingTitle,
 } from '../note-html.js';
@@ -83,7 +84,7 @@ describe('unsafe or literal HTML', () => {
 
   it.each([
     '<img src=x onerror=alert(1)>', '<script>alert(1)</script>', 'a <b onclick="x()">b</b>', '<div>\n<iframe src="x"></iframe>\n</div>',
-    '<kbd><img src=x onerror=alert(1) \n\n>', '<u onmouseover=x>y</u>', '<pre><svg/onload=x></pre>',
+    '<kbd><img src=x onerror=alert(1) \n\n>', '<u onmouseover=x>y</u>', '<u\u00a0>y</u>', '<pre><svg/onload=x></pre>',
   ])('turns raw markup into text: %s', async (markdown) => {
     expect(await markdownToHtml(markdown)).not.toMatch(/<(img|script|iframe|svg|kbd|div|b|u|pre)[\s/>]/);
   });
@@ -99,9 +100,49 @@ describe('unsafe or literal HTML', () => {
       expect(await markdownToHtml(`![a](${url})`)).toContain('src="#"');
     });
 
-  it.each(['https://a.b/c?d=1:2', 'mailto:a@b.c', 'upnote://x-callback-url/openNote?noteId=1', '#top', 'page.html'])(
+  it.each(['https://a.b/c?d=1:2', 'mailto:a@b.c', 'upnote://x-callback-url/openNote?noteId=1', '#top', 'page.html', '/a/b', 'https://a.b/?x=1&y=2:3', 'page?a=1&b=2:3'])(
     'keeps a %s link', async (url) => {
       expect(await markdownToHtml(`[a](${url})`)).toContain(`href="${url}"`);
+    });
+
+  // Checks what a browser would build, not which characters were used.
+  const PAYLOAD = 'x" onerror="alert(1)';
+  const CONTEXTS: Array<[string, string]> = [
+    ['image description', `![${PAYLOAD}](y.png)`],
+    ['code in an image description', `![\`${PAYLOAD}\`](y.png)`],
+    ['emphasis in an image description', `![*${PAYLOAD}*](y.png)`],
+    ['reference image', `![${PAYLOAD}][r]\n\n[r]: y.png`],
+    ['image inside a link', `[![${PAYLOAD}](y.png)](https://a.b)`],
+    ['image title', `![a](y.png '${PAYLOAD}')`],
+    ['link title', `[a](y '${PAYLOAD}')`],
+    ['image address', `![a](<y.png${PAYLOAD}>)`],
+    ['link address', `[a](<y${PAYLOAD}>)`],
+    ['code language', `\`\`\`${PAYLOAD}\ncode\n\`\`\``],
+    ['heading', `# ${PAYLOAD} <img src=x onerror=alert(1)>`],
+    ['table cell', `| ${PAYLOAD} |\n|---|\n| <img src=x onerror=alert(1)> |`],
+    ['checkbox', `- [ ] ${PAYLOAD} <img src=x onerror=alert(1)>`],
+    ['autolink', `<https://a.b/${PAYLOAD}>`],
+  ];
+  it.each(CONTEXTS)('never yields event handlers or stray tags: %s', async (_name, markdown) => {
+    const body = domino.createDocument(`<body>${await markdownToHtml(markdown)}</body>`).body;
+    const elements = Array.from(body.querySelectorAll('*'));
+    expect(elements.length).toBeGreaterThan(0);
+    for (const el of elements) {
+      expect(Array.from(el.attributes).map((a) => a.name).filter((n) => n.startsWith('on'))).toEqual([]);
+      if (el.tagName === 'IMG') expect(el.getAttribute('src')).toMatch(/^y\.png/);
+    }
+  });
+
+  it('keeps an ordinary image with its description and title', async () => {
+    expect((await markdownToHtml('![A & *"b"*](https://a.b/c.png "T & t")')).trim())
+      .toBe('<p><img src="https://a.b/c.png" alt="A &amp; &quot;b&quot;" title="T &amp; t"></p>');
+  });
+
+  it.each(['//evil.com/x', '/\\\\evil.com/x', '\\\\\\\\evil\\\\x', '</\t/evil.com/x>', '</ /evil.com/x>',
+    '/&#47;evil.com/x', '/&sol;evil.com/x', '/&#92;evil.com/x', '/&Tab;/evil.com/x', '&#x2f;&#x2F;evil.com/x', '/&#47evil.com/x'])(
+    'removes an address that points at another server without a scheme: %s', async (url) => {
+      expect(await markdownToHtml(`[a](${url})`)).toContain('href="#"');
+      expect(await markdownToHtml(`![a](${url})`)).toContain('src="#"');
     });
 
   it('drops attributes when reading underlined text', () => {
