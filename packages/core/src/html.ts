@@ -1,3 +1,5 @@
+/// <reference path="./domino.d.ts" />
+import domino from '@mixmark-io/domino';
 import TurndownService from 'turndown';
 import { Marked } from 'marked';
 
@@ -83,18 +85,45 @@ export function htmlToMarkdown(html: string): string {
 }
 
 // Any tag except bare ones that Markdown has no syntax for, and the checkbox that marked itself writes.
-const DISALLOWED_TAG = /<(?!\/?(?:u|br|sub|sup|mark)\s*\/?>|input (?:checked="" )?disabled="" type="checkbox">)/gi;
-const SAFE_URL = /^(?:https?:|mailto:|tel:|upnote:|[^:&]*(?:[/?#]|$))/i;
+const DISALLOWED_TAG = /<(?!\/?(?:u|br|sub|sup|mark) *\/?>|input (?:checked="" )?disabled="" type="checkbox">)/gi;
+// Addresses starting with two slashes name another server; in a desktop app, maybe a file share.
+const SAFE_URL = /^(?![\\/]{2})(?:https?:|mailto:|tel:|upnote:|[^:]*$|[^:/?#]*[/?#])/i;
+
+// Browsers ignore control characters and spaces that could hide a scheme or slashes.
+// They also decode entities such as &#47; first, so check what they would see.
+function isSafeUrl(url: string): boolean {
+  const link = domino.createDocument(`<a href="${url.replace(/"/g, '&quot;')}"></a>`).querySelector('a');
+  return SAFE_URL.test((link?.getAttribute('href') ?? '').replace(/[\u0000-\u0020]/g, ''));
+}
+
+const escapeAttribute = (text: string): string => text
+  .replace(/&(?!#?\w+;)/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+function encodeAddress(href: string): string {
+  try {
+    return encodeURI(href).replace(/%25/g, '%');
+  } catch {
+    return '#'; // Not valid Unicode, so not a usable address.
+  }
+}
 
 // Notes often hold text copied from elsewhere, so raw HTML in Markdown is shown
 // as text, and links that could run code lose their address.
 const showTagsAsText = (html: string): string => html.replace(DISALLOWED_TAG, '&lt;');
 const marked = new Marked({
+  renderer: {
+    // marked's own version leaves quotes in the description, which can add attributes.
+    image({ href, title, text, tokens }) {
+      const alt = tokens ? this.parser.parseInline(tokens, this.parser.textRenderer) : text;
+      const titleAttribute = title ? ` title="${escapeAttribute(title)}"` : '';
+      return `<img src="${escapeAttribute(encodeAddress(href))}" alt="${escapeAttribute(alt)}"${titleAttribute}>`;
+    },
+  },
   walkTokens: (token) => {
     if (token.type === 'html') token.text = showTagsAsText(token.text);
     // marked prints "escaped" text as it is, for example inside a raw <pre>.
     if (token.type === 'text' && token.escaped) token.text = showTagsAsText(token.text);
-    if ((token.type === 'link' || token.type === 'image') && !SAFE_URL.test(token.href.trim())) token.href = '#';
+    if ((token.type === 'link' || token.type === 'image') && !isSafeUrl(token.href)) token.href = '#';
   },
 });
 
