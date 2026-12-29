@@ -267,15 +267,3 @@ export function getFilters(): Filter[] {
     return db.prepare(`SELECT * FROM filters WHERE deleted=0`).all() as Filter[];
   });
 }
-
-/**
- * Mark a trashed note as deleted. UpNote has no link for this; it uploads the
- * change the next time it starts, which needs the higher revision.
- */
-export function permanentlyDeleteNote(noteId: string): void {
-  const changes = withWritableDb((db) => db.prepare(
-    `UPDATE notes SET deleted=1, synced=0, updatedAt=?, revision=COALESCE(revision, 0)+1
-     WHERE id=? AND trashed=1 AND deleted=0`
-  ).run(Date.now(), noteId).changes);
-  if (changes === 0) throw new Error(`Note not found in trash: ${noteId}`);
-}

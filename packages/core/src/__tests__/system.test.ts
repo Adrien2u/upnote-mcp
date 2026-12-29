@@ -8,10 +8,11 @@ const cp = vi.hoisted(() => ({ execFileSync: vi.fn() }));
 vi.mock('child_process', async (orig) => ({ ...(await orig<typeof import('child_process')>()), ...cp }));
 
 import { isUpNoteElevated, isUpNoteRunning } from '../app.js';
-import { getNote, permanentlyDeleteNote } from '../db.js';
+import { getNote, writeNoteContent } from '../db.js';
+import { describeNote } from '../note-html.js';
 import { timeoutMs, withEditLock } from '../storage.js';
 import { readSyncRejections } from '../sync-log.js';
-import { createTestDb, FAKE_NOTE_ID_1, FAKE_NOTE_ID_TRASHED } from './fixtures/db.js';
+import { createTestDb, FAKE_NOTE_ID_1 } from './fixtures/db.js';
 
 let dir: string;
 beforeEach(() => {
@@ -77,9 +78,10 @@ describe('database on disk', () => {
   it('reads from a private copy, removes it, and writes to the live file', () => {
     vi.stubEnv('TEMP', dir);
     vi.stubEnv('TMP', dir);
-    expect(getNote(FAKE_NOTE_ID_1)?.title).toBe('Meeting Notes');
-    permanentlyDeleteNote(FAKE_NOTE_ID_TRASHED);
-    expect(getNote(FAKE_NOTE_ID_TRASHED)).toBeNull();
+    const note = getNote(FAKE_NOTE_ID_1)!;
+    expect(note.title).toBe('Meeting Notes');
+    expect(writeNoteContent(note.id, describeNote('<h2>Changed</h2>'), note)).toBe(true);
+    expect(getNote(FAKE_NOTE_ID_1)?.title).toBe('Changed');
     expect(readdirSync(dir).filter((f) => f.startsWith('upnote_read_'))).toEqual([]);
   });
 

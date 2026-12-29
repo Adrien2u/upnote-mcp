@@ -13,7 +13,7 @@ const core = vi.hoisted(() => ({
   isUpNoteRunning: vi.fn(() => true), isUpNoteElevated: vi.fn(() => false), countUnsyncedNotes: vi.fn(() => 0),
   readSyncRejections: vi.fn((): unknown => ({ count: 0, latest: null })),
   createNoteVerified: vi.fn(), editNote: vi.fn(), appendToNote: vi.fn(), replaceInNote: vi.fn(), trashNote: vi.fn(),
-  moveNote: vi.fn(), permanentlyDeleteNote: vi.fn(), createNotebookVerified: vi.fn(),
+  moveNote: vi.fn(), createNotebookVerified: vi.fn(),
 }));
 vi.mock('@upnote/core', () => core);
 
@@ -45,16 +45,15 @@ beforeEach(() => {
   core.replaceInNote.mockResolvedValue({ ...saved, replaced: 2 });
   core.createNotebookVerified.mockResolvedValue('nb-9');
   core.trashNote.mockResolvedValue(undefined);
-  core.permanentlyDeleteNote.mockReturnValue(undefined);
   core.isUpNoteRunning.mockReturnValue(true);
   core.isUpNoteElevated.mockReturnValue(false);
   core.getNote.mockReturnValue({ id: 'note-1', title: 'T', html: '<h2>T</h2>', revision: 7, trashed: 0 });
 });
 
 describe('registration', () => {
-  it('registers 21 tools, including the two partial-edit ones', () => {
+  it('registers 20 tools, including the two partial-edit ones', () => {
     const names = [...collectTools().keys()];
-    expect(names).toHaveLength(21);
+    expect(names).toHaveLength(20);
     expect(names).toEqual(expect.arrayContaining(['upnote_append_to_note', 'upnote_replace_in_note', 'upnote_diagnose']));
   });
 
@@ -109,18 +108,16 @@ describe('arguments', () => {
   });
 });
 
-describe('trash, delete and notebooks', () => {
+describe('trash and notebooks', () => {
   it('confirms each, and reports failures as errors', async () => {
     expect((await call('upnote_move_to_trash', { noteId: 'n' })).text).toMatch(/Moved note n to the Trash/);
     expect((await call('upnote_create_notebook', { title: 'N' })).text).toContain('nb-9');
     core.trashNote.mockRejectedValue(new Error('Could not confirm'));
     expect((await call('upnote_move_to_trash', { noteId: 'n' })).isError).toBe(true);
-    core.permanentlyDeleteNote.mockImplementation(() => { throw new Error('not in trash'); });
-    expect((await call('upnote_delete_note', { noteId: 'n' })).isError).toBe(true);
   });
 
-  it('does not claim a permanent delete has reached other devices', async () => {
-    expect((await call('upnote_delete_note', { noteId: 'n' })).text).toMatch(/until UpNote is next restarted/);
+  it('offers no permanent delete, which UpNote cannot finish while it is running', () => {
+    expect([...collectTools().keys()].filter((n) => /delete/.test(n))).toEqual([]);
   });
 });
 
