@@ -83,6 +83,14 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+const withoutSpaces = (text: string): string => text.replace(/[\s\u00a0]+/g, '');
+
+/** Lines of `expectedHtml` that a note's saved text does not contain. Spacing is ignored. */
+export function findMissingLines(expectedHtml: string, savedText: string): string[] {
+  const saved = withoutSpaces(savedText);
+  return toPlainText(expectedHtml).split(/[\n\t]/).filter((line) => !saved.includes(withoutSpaces(line)));
+}
+
 export function buildNoteHtml(title: string, bodyHtml: string): string {
   return title ? `<h2>${escapeHtml(title)}</h2>\n${bodyHtml}` : bodyHtml;
 }

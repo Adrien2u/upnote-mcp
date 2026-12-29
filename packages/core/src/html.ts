@@ -127,6 +127,16 @@ const marked = new Marked({
   },
 });
 
+/** True when Markdown holds raw tags or unsafe addresses, which UpNote's own converter drops or lets through. */
+export function needsFiltering(markdown: string): boolean {
+  let found = false;
+  marked.walkTokens(new Marked().lexer(markdown), (token) => {
+    if (token.type === 'html' && showTagsAsText(token.text) !== token.text) found = true;
+    if ((token.type === 'link' || token.type === 'image') && !isSafeUrl(token.href)) found = true;
+  });
+  return found;
+}
+
 export async function markdownToHtml(markdown: string): Promise<string> {
   if (!markdown) return '';
   const html = await marked.parse(markdown);
