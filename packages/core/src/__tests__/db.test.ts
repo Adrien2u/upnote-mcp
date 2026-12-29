@@ -16,7 +16,6 @@ import {
   notebookIdsOf,
   findNotesLinkingTo,
   countUnsyncedNotes,
-  permanentlyDeleteNote,
 } from '../db.js';
 import {
   createTestDb,
@@ -451,37 +450,6 @@ describe('tags and links in note text', () => {
     testDb.prepare('UPDATE notes SET html=?, synced=0 WHERE id=?').run(`<a data-note-id="${FAKE_NOTE_ID_1}">x</a>`, FAKE_NOTE_ID_2);
     expect(findNotesLinkingTo(FAKE_NOTE_ID_1)).toEqual([FAKE_NOTE_ID_2]);
     expect(countUnsyncedNotes()).toBe(2);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// permanentlyDeleteNote
-// ---------------------------------------------------------------------------
-describe('permanentlyDeleteNote', () => {
-  it('sets deleted=1 on a trashed note', () => {
-    permanentlyDeleteNote(FAKE_NOTE_ID_TRASHED);
-    const row = testDb.prepare('SELECT deleted FROM notes WHERE id=?').get(FAKE_NOTE_ID_TRASHED) as { deleted: number };
-    expect(row.deleted).toBe(1);
-  });
-
-  it('sets synced=0 on the deleted note', () => {
-    permanentlyDeleteNote(FAKE_NOTE_ID_TRASHED);
-    const row = testDb.prepare('SELECT synced FROM notes WHERE id=?').get(FAKE_NOTE_ID_TRASHED) as { synced: number };
-    expect(row.synced).toBe(0);
-  });
-
-  it('raises the revision, without which UpNote drops the change', () => {
-    testDb.prepare('UPDATE notes SET revision=4 WHERE id=?').run(FAKE_NOTE_ID_TRASHED);
-    permanentlyDeleteNote(FAKE_NOTE_ID_TRASHED);
-    expect(testDb.prepare('SELECT revision FROM notes WHERE id=?').get(FAKE_NOTE_ID_TRASHED)).toEqual({ revision: 5 });
-  });
-
-  it('throws if note is not in trash (active note)', () => {
-    expect(() => permanentlyDeleteNote(FAKE_NOTE_ID_1)).toThrow();
-  });
-
-  it('throws if note does not exist', () => {
-    expect(() => permanentlyDeleteNote('note-does-not-exist')).toThrow();
   });
 });
 

@@ -7,7 +7,6 @@ import {
   editNote,
   getNote,
   moveNote,
-  permanentlyDeleteNote,
   replaceInNote,
   trashNote,
   type SaveResult,
@@ -122,7 +121,7 @@ export function registerWriteTools(server: McpServer): void {
 
   server.tool(
     'upnote_move_to_trash',
-    'Move a note to the UpNote trash and confirm it arrived. It can be restored in UpNote.',
+    'Move a note to the UpNote trash and confirm it arrived. It can be restored in UpNote. Only the user can delete it permanently, by emptying the Trash in UpNote.',
     { noteId },
     (params) => report(async () => {
       await trashNote(params.noteId);
@@ -140,17 +139,6 @@ export function registerWriteTools(server: McpServer): void {
     (params) => report(async () => {
       const result = await moveNote(params.noteId, params.notebookId);
       return describeSave(`Moved note "${result.title}". Its ID changed from ${params.noteId}.`, result);
-    })
-  );
-
-  server.tool(
-    'upnote_delete_note',
-    'Permanently delete a note that is already in the trash. The note MUST be in the trash first: use upnote_move_to_trash before calling this. This action is irreversible.',
-    { noteId },
-    (params) => report(async () => {
-      permanentlyDeleteNote(params.noteId);
-      return `Marked note ${params.noteId} as permanently deleted on this PC. UpNote may still show it in the Trash, ` +
-        'and other devices keep it, until UpNote is next restarted here.';
     })
   );
 

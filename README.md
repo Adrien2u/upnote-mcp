@@ -2,7 +2,7 @@
 
 > Unofficial CLI and MCP server for [UpNote](https://getupnote.com) — read, search, create, and edit notes from the terminal or Claude.
 
-[![Tests](https://img.shields.io/badge/tests-299%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-294%20passing-brightgreen)](#testing)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-blue)](https://nodejs.org)
 [![Platform](https://img.shields.io/badge/platform-Windows-blue)](#requirements)
 [![MCP](https://img.shields.io/badge/MCP-compatible-purple)](https://modelcontextprotocol.io)
@@ -230,7 +230,7 @@ upnote export --notebook <notebookId> --out ./work-notes
 
 ## MCP Tools Reference
 
-The MCP server exposes **21 tools**. Read tools work without UpNote running; tools that change notes need it open.
+The MCP server exposes **20 tools**. Read tools work without UpNote running; tools that change notes need it open.
 
 ### Read Tools (SQLite)
 
@@ -254,7 +254,6 @@ The MCP server exposes **21 tools**. Read tools work without UpNote running; too
 | `upnote_replace_in_note` | Replace exact visible text, keeping all formatting | `noteId`, `find`, `replace`, `replaceAll?`, `expectedRevision?` |
 | `upnote_move_to_trash` | Move a note to the UpNote trash | `noteId` |
 | `upnote_move_note` | Move a note to a different notebook (**its ID and creation date change**) | `noteId`, `notebookId` |
-| `upnote_delete_note` | Permanently delete a trashed note (must be in trash first) | `noteId` |
 | `upnote_open_note` | Open a note in UpNote | `noteId`, `newWindow?` |
 | `upnote_create_notebook` | Create a new notebook | `title` |
 | `upnote_open_notebook` | Open a notebook in UpNote | `notebookId` |
@@ -328,7 +327,7 @@ upnote-mcp/
 ├── packages/
 │   ├── core/          # Shared library: SQLite queries, URL builder, HTML↔MD
 │   ├── cli/           # Terminal interface (commander.js)
-│   └── mcp/           # MCP server (stdio transport, 21 tools)
+│   └── mcp/           # MCP server (stdio transport, 20 tools)
 ```
 
 ```
@@ -431,7 +430,7 @@ Tests use an **in-memory SQLite database** with synthetic fixture data. No real 
 | **No official edit API** | Edits rely on how UpNote behaves when a note is trashed and restored (seen on 9.22.9). If an update changes that, the checks should turn it into an error. |
 | **The "updated" date does not change** | UpNote keeps its own value, so an edited note does not jump to the top of lists sorted by date. |
 | **Shared notes are refused** | Trashing could break the share link, so notes with one cannot be edited here. |
-| **Permanent delete waits for a restart** | `upnote_delete_note` changes the local database. UpNote should upload that the next time it starts; this has not been verified. |
+| **No permanent delete** | UpNote has no link for it and ignores a direct database change until it restarts. Move notes to the Trash with `upnote_move_to_trash`, then empty it in UpNote. |
 | **No attachment support** | The `files` table exists but attaching files requires an upload mechanism UpNote does not expose. |
 | **Workspaces (Spaces) not scoped** | UpNote 9.22 added a `space` column to notes/notebooks/tags. Queries do not filter on it, so with two or more workspaces configured, tools read across all of them. Untested against multi-workspace data. |
 | **IDs are UUIDs, not human-readable** | You need to run `upnote list notebooks` or `upnote list notes` to discover IDs before using commands that require them. |
