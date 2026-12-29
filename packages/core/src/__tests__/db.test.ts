@@ -9,12 +9,13 @@ import {
   listTags,
   getBookmarked,
   listTemplates,
-  writeNote,
+  writeNoteContent,
   insertNote,
   findRecentNoteByTitle,
   getFilters,
-  assignNoteToNotebook,
-  moveNoteToNotebook,
+  notebookIdsOf,
+  findNotesLinkingTo,
+  countUnsyncedNotes,
   permanentlyDeleteNote,
 } from '../db.js';
 import {
@@ -277,52 +278,33 @@ describe('listTemplates', () => {
 });
 
 // ---------------------------------------------------------------------------
-// writeNote
+// writeNoteContent
 // ---------------------------------------------------------------------------
-describe('writeNote', () => {
-  it('updates html, text, title, summary', () => {
-    writeNote(FAKE_NOTE_ID_1, {
-      html: '<p>Updated</p>',
-      text: 'Updated',
-      title: 'Updated Title',
-      summary: 'Updated summary',
-    });
-    const row = testDb.prepare('SELECT html, title FROM notes WHERE id=?').get(FAKE_NOTE_ID_1) as { html: string; title: string };
-    expect(row.html).toBe('<p>Updated</p>');
-    expect(row.title).toBe('Updated Title');
+describe('writeNoteContent', () => {
+  const content = { html: '<h2>T</h2><p>x</p>', text: 'T\nx', title: 'T', summary: null, hasTodo: 0 };
+  const row = (id: string) => testDb.prepare('SELECT * FROM notes WHERE id=?').get(id) as Record<string, unknown>;
+  const asRead = (id: string) => ({ html: row(id).html as string, revision: row(id).revision as number | null });
+
+  it('writes the content, marks it unsynced and leaves other fields alone', () => {
+    const before = row(FAKE_NOTE_ID_1);
+    expect(writeNoteContent(FAKE_NOTE_ID_1, content, asRead(FAKE_NOTE_ID_1))).toBe(true);
+    expect(row(FAKE_NOTE_ID_1)).toEqual({ ...before, ...content, synced: 0 });
   });
 
-  it('sets synced=0 after write', () => {
-    writeNote(FAKE_NOTE_ID_1, { html: '<p>x</p>', text: 'x', title: 'T', summary: null });
-    const row = testDb.prepare('SELECT synced FROM notes WHERE id=?').get(FAKE_NOTE_ID_1) as { synced: number };
-    expect(row.synced).toBe(0);
+  it.each([
+    ['the HTML differs from what was read', { html: '<p>other</p>', revision: null }],
+    ['the revision differs from what was read', { html: undefined, revision: 9 }],
+  ])('changes nothing when %s', (_name, over) => {
+    const before = row(FAKE_NOTE_ID_1);
+    const expected = { html: over.html ?? (before.html as string), revision: over.revision };
+    expect(writeNoteContent(FAKE_NOTE_ID_1, content, expected)).toBe(false);
+    expect(row(FAKE_NOTE_ID_1)).toEqual(before);
   });
 
-  it('updates updatedAt timestamp', () => {
-    const before = (testDb.prepare('SELECT updatedAt FROM notes WHERE id=?').get(FAKE_NOTE_ID_1) as { updatedAt: number }).updatedAt;
-    writeNote(FAKE_NOTE_ID_1, { html: '<p>x</p>', text: 'x', title: 'T', summary: null });
-    const after = (testDb.prepare('SELECT updatedAt FROM notes WHERE id=?').get(FAKE_NOTE_ID_1) as { updatedAt: number }).updatedAt;
-    expect(after).toBeGreaterThanOrEqual(before);
-  });
-
-  it('throws for non-existent noteId', () => {
-    expect(() => writeNote('does-not-exist', { html: '', text: '', title: '', summary: null })).toThrow();
-  });
-
-  it('throws for deleted note', () => {
-    expect(() => writeNote(FAKE_NOTE_ID_DELETED, { html: '', text: '', title: '', summary: null })).toThrow();
-  });
-
-  it('does not modify id or createdAt', () => {
-    const before = testDb.prepare('SELECT id, createdAt FROM notes WHERE id=?').get(FAKE_NOTE_ID_1) as { id: string; createdAt: number };
-    writeNote(FAKE_NOTE_ID_1, { html: '<p>x</p>', text: 'x', title: 'New', summary: null });
-    const after = testDb.prepare('SELECT id, createdAt FROM notes WHERE id=?').get(FAKE_NOTE_ID_1) as { id: string; createdAt: number };
-    expect(after.id).toBe(before.id);
-    expect(after.createdAt).toBe(before.createdAt);
-  });
-
-  it('accepts null summary', () => {
-    expect(() => writeNote(FAKE_NOTE_ID_1, { html: '<p>x</p>', text: 'x', title: 'T', summary: null })).not.toThrow();
+  it('changes nothing for missing, trashed or deleted notes', () => {
+    expect(writeNoteContent('does-not-exist', content, { html: '', revision: null })).toBe(false);
+    expect(writeNoteContent(FAKE_NOTE_ID_TRASHED, content, asRead(FAKE_NOTE_ID_TRASHED))).toBe(false);
+    expect(writeNoteContent(FAKE_NOTE_ID_DELETED, content, asRead(FAKE_NOTE_ID_DELETED))).toBe(false);
   });
 });
 
@@ -416,87 +398,59 @@ describe('findRecentNoteByTitle', () => {
 });
 
 // ---------------------------------------------------------------------------
-// assignNoteToNotebook
+// notebook membership from UpNote's lists table
 // ---------------------------------------------------------------------------
-describe('assignNoteToNotebook', () => {
-  it('appends noteId to an existing notes array', () => {
-    const newId = insertNote({ html: '<p>x</p>', text: 'x', title: 'Assign Test', summary: null });
-    assignNoteToNotebook(newId, FAKE_NOTEBOOK_ID_2);
-    const row = testDb.prepare('SELECT notes FROM notebooks WHERE id=?').get(FAKE_NOTEBOOK_ID_2) as { notes: string };
-    expect(JSON.parse(row.notes)).toContain(newId);
+describe('notebook membership', () => {
+  const setList = (notebookId: string, ids: string[], deleted = 0) =>
+    testDb.prepare('INSERT INTO lists (id, content, deleted) VALUES (?,?,?)').run(`notebooks_${notebookId}`, JSON.stringify(ids), deleted);
+
+  it('prefers the lists row over the outdated notebooks.notes column', () => {
+    setList(FAKE_NOTEBOOK_ID_1, [FAKE_NOTE_ID_1, FAKE_NOTE_ID_2, FAKE_NOTE_ID_PINNED]);
+    expect(listNotebooks().find((n) => n.id === FAKE_NOTEBOOK_ID_1)!.noteCount).toBe(3);
+    expect(listNotes({ notebookId: FAKE_NOTEBOOK_ID_1 }).map((n) => n.id)).toContain(FAKE_NOTE_ID_PINNED);
+    expect(notebookIdsOf(FAKE_NOTE_ID_PINNED).sort()).toEqual([FAKE_NOTEBOOK_ID_1, FAKE_NOTEBOOK_ID_2]);
   });
 
-  it('works when notebook notes column is null', () => {
-    testDb.prepare('UPDATE notebooks SET notes=NULL WHERE id=?').run(FAKE_NOTEBOOK_CHILD);
-    const newId = insertNote({ html: '<p>x</p>', text: 'x', title: 'Null Notebook Test', summary: null });
-    assignNoteToNotebook(newId, FAKE_NOTEBOOK_CHILD);
-    const row = testDb.prepare('SELECT notes FROM notebooks WHERE id=?').get(FAKE_NOTEBOOK_CHILD) as { notes: string };
-    expect(JSON.parse(row.notes)).toContain(newId);
+  it('honours an empty lists row, and falls back only when there is none', () => {
+    setList(FAKE_NOTEBOOK_ID_1, []);
+    expect(listNotes({ notebookId: FAKE_NOTEBOOK_ID_1 })).toEqual([]);
+    expect(listNotes({ notebookId: FAKE_NOTEBOOK_ID_2 })).toHaveLength(1);
   });
 
-  it('is idempotent — no duplicate on second call', () => {
-    assignNoteToNotebook(FAKE_NOTE_ID_1, FAKE_NOTEBOOK_ID_1);
-    assignNoteToNotebook(FAKE_NOTE_ID_1, FAKE_NOTEBOOK_ID_1);
-    const row = testDb.prepare('SELECT notes FROM notebooks WHERE id=?').get(FAKE_NOTEBOOK_ID_1) as { notes: string };
-    const ids: string[] = JSON.parse(row.notes);
-    expect(ids.filter((id) => id === FAKE_NOTE_ID_1)).toHaveLength(1);
+  it('does not count trashed or deleted notes', () => {
+    setList(FAKE_NOTEBOOK_ID_1, [FAKE_NOTE_ID_1, FAKE_NOTE_ID_TRASHED, FAKE_NOTE_ID_DELETED]);
+    expect(listNotebooks().find((n) => n.id === FAKE_NOTEBOOK_ID_1)!.noteCount).toBe(1);
   });
 
-  it('sets synced=0 on the notebook', () => {
-    testDb.prepare('UPDATE notebooks SET synced=1 WHERE id=?').run(FAKE_NOTEBOOK_ID_2);
-    const newId = insertNote({ html: '<p>x</p>', text: 'x', title: 'Sync Test', summary: null });
-    assignNoteToNotebook(newId, FAKE_NOTEBOOK_ID_2);
-    const row = testDb.prepare('SELECT synced FROM notebooks WHERE id=?').get(FAKE_NOTEBOOK_ID_2) as { synced: number };
-    expect(row.synced).toBe(0);
+  it('still works on databases without a lists table', () => {
+    testDb.exec('DROP TABLE lists');
+    expect(notebookIdsOf(FAKE_NOTE_ID_1)).toEqual([FAKE_NOTEBOOK_ID_1]);
   });
 
-  it('throws for non-existent notebookId', () => {
-    expect(() => assignNoteToNotebook(FAKE_NOTE_ID_1, 'nb-does-not-exist')).toThrow();
+  it('handles notebooks holding more notes than SQLite allows as parameters', () => {
+    setList(FAKE_NOTEBOOK_ID_1, [FAKE_NOTE_ID_1, ...Array.from({ length: 40000 }, (_, i) => `gone-${i}`)]);
+    expect(listNotes({ notebookId: FAKE_NOTEBOOK_ID_1 })).toHaveLength(1);
   });
 });
 
-// ---------------------------------------------------------------------------
-// moveNoteToNotebook
-// ---------------------------------------------------------------------------
-describe('moveNoteToNotebook', () => {
-  it('removes note from source notebook', () => {
-    moveNoteToNotebook(FAKE_NOTE_ID_1, FAKE_NOTEBOOK_CHILD);
-    const row = testDb.prepare('SELECT notes FROM notebooks WHERE id=?').get(FAKE_NOTEBOOK_ID_1) as { notes: string };
-    expect(JSON.parse(row.notes)).not.toContain(FAKE_NOTE_ID_1);
+describe('tags and links in note text', () => {
+  it('finds tags that exist only as links in notes', () => {
+    testDb.prepare('UPDATE notes SET html=? WHERE id=?')
+      .run('<a href="upnote://x-callback-url/tag/view?tag=big%20idea">#big idea</a>', FAKE_NOTE_ID_PINNED);
+    expect(listTags()).toContainEqual({ id: 'big idea', title: 'big idea', noteCount: 1 });
+    expect(listNotes({ tag: 'big idea' }).map((n) => n.id)).toEqual([FAKE_NOTE_ID_PINNED]);
   });
 
-  it('adds note to target notebook', () => {
-    moveNoteToNotebook(FAKE_NOTE_ID_1, FAKE_NOTEBOOK_CHILD);
-    const row = testDb.prepare('SELECT notes FROM notebooks WHERE id=?').get(FAKE_NOTEBOOK_CHILD) as { notes: string };
-    expect(JSON.parse(row.notes)).toContain(FAKE_NOTE_ID_1);
+  it('tolerates a tag that is not valid URL encoding', () => {
+    testDb.prepare('UPDATE notes SET html=? WHERE id=?')
+      .run('<a href="upnote://x-callback-url/tag/view?tag=100%">#100%</a>', FAKE_NOTE_ID_1);
+    expect(listTags().map((t) => t.title)).toContain('100%');
   });
 
-  it('handles a note not in any notebook (inbox → notebook)', () => {
-    const newId = insertNote({ html: '<p>x</p>', text: 'x', title: 'Inbox Note', summary: null });
-    moveNoteToNotebook(newId, FAKE_NOTEBOOK_ID_2);
-    const row = testDb.prepare('SELECT notes FROM notebooks WHERE id=?').get(FAKE_NOTEBOOK_ID_2) as { notes: string };
-    expect(JSON.parse(row.notes)).toContain(newId);
-  });
-
-  it('sets synced=0 on both source and target notebooks', () => {
-    testDb.prepare('UPDATE notebooks SET synced=1').run();
-    moveNoteToNotebook(FAKE_NOTE_ID_1, FAKE_NOTEBOOK_CHILD);
-    const src = testDb.prepare('SELECT synced FROM notebooks WHERE id=?').get(FAKE_NOTEBOOK_ID_1) as { synced: number };
-    const dst = testDb.prepare('SELECT synced FROM notebooks WHERE id=?').get(FAKE_NOTEBOOK_CHILD) as { synced: number };
-    expect(src.synced).toBe(0);
-    expect(dst.synced).toBe(0);
-  });
-
-  it('is idempotent — second move to same notebook is a no-op', () => {
-    moveNoteToNotebook(FAKE_NOTE_ID_1, FAKE_NOTEBOOK_CHILD);
-    moveNoteToNotebook(FAKE_NOTE_ID_1, FAKE_NOTEBOOK_CHILD);
-    const row = testDb.prepare('SELECT notes FROM notebooks WHERE id=?').get(FAKE_NOTEBOOK_CHILD) as { notes: string };
-    const ids: string[] = JSON.parse(row.notes);
-    expect(ids.filter((id) => id === FAKE_NOTE_ID_1)).toHaveLength(1);
-  });
-
-  it('throws for non-existent target notebookId', () => {
-    expect(() => moveNoteToNotebook(FAKE_NOTE_ID_1, 'nb-does-not-exist')).toThrow();
+  it('finds other notes that link to a note, and counts unsynced ones', () => {
+    testDb.prepare('UPDATE notes SET html=?, synced=0 WHERE id=?').run(`<a data-note-id="${FAKE_NOTE_ID_1}">x</a>`, FAKE_NOTE_ID_2);
+    expect(findNotesLinkingTo(FAKE_NOTE_ID_1)).toEqual([FAKE_NOTE_ID_2]);
+    expect(countUnsyncedNotes()).toBe(2);
   });
 });
 
@@ -514,6 +468,12 @@ describe('permanentlyDeleteNote', () => {
     permanentlyDeleteNote(FAKE_NOTE_ID_TRASHED);
     const row = testDb.prepare('SELECT synced FROM notes WHERE id=?').get(FAKE_NOTE_ID_TRASHED) as { synced: number };
     expect(row.synced).toBe(0);
+  });
+
+  it('raises the revision, without which UpNote drops the change', () => {
+    testDb.prepare('UPDATE notes SET revision=4 WHERE id=?').run(FAKE_NOTE_ID_TRASHED);
+    permanentlyDeleteNote(FAKE_NOTE_ID_TRASHED);
+    expect(testDb.prepare('SELECT revision FROM notes WHERE id=?').get(FAKE_NOTE_ID_TRASHED)).toEqual({ revision: 5 });
   });
 
   it('throws if note is not in trash (active note)', () => {

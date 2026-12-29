@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { listNotes, getNote, htmlToMarkdown } from '@upnote/core';
+import { listNotes, getNote, noteToMarkdown } from '@upnote/core';
 import { writeFileSync, mkdirSync } from 'fs';
 import { join } from 'path';
 
@@ -25,7 +25,7 @@ export function registerExportCommand(program: Command): void {
         if (opts.format === 'json') {
           writeFileSync(join(opts.out, `${filename}.json`), JSON.stringify(note, null, 2));
         } else {
-          const md = `# ${note.title}\n\n${htmlToMarkdown(note.html)}`;
+          const md = noteToMarkdown(note);
           writeFileSync(join(opts.out, `${filename}.md`), md);
         }
         exported++;
