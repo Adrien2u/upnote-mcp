@@ -1,5 +1,5 @@
 import TurndownService from 'turndown';
-import { marked } from 'marked';
+import { Marked } from 'marked';
 
 const turndown = new TurndownService({
   headingStyle: 'atx',
@@ -42,8 +42,15 @@ turndown.addRule('strikethrough', {
   replacement: (content) => (content ? `~~${content}~~` : ''),
 });
 
-// Markdown has no underline, but passes this tag through unchanged.
-turndown.keep(['u']);
+// Markdown has no underline, but a bare tag passes through unchanged.
+turndown.addRule('underline', {
+  filter: 'u',
+  replacement: (content) => (content ? `<u>${content}</u>` : ''),
+});
+
+// Text that looks like a tag or an entity must stay text when it is read back.
+const escapeMarkdown = turndown.escape.bind(turndown);
+turndown.escape = (text) => escapeMarkdown(text).replace(/<(?=[a-z/!?])|&(?=#?\w+;)/gi, '\\$&');
 
 turndown.addRule('tableCell', {
   filter: ['th', 'td'],
@@ -75,9 +82,25 @@ export function htmlToMarkdown(html: string): string {
   return turndown.turndown(html);
 }
 
+// Any tag except bare ones that Markdown has no syntax for, and the checkbox that marked itself writes.
+const DISALLOWED_TAG = /<(?!\/?(?:u|br|sub|sup|mark)\s*\/?>|input (?:checked="" )?disabled="" type="checkbox">)/gi;
+const SAFE_URL = /^(?:https?:|mailto:|tel:|upnote:|[^:&]*(?:[/?#]|$))/i;
+
+// Notes often hold text copied from elsewhere, so raw HTML in Markdown is shown
+// as text, and links that could run code lose their address.
+const showTagsAsText = (html: string): string => html.replace(DISALLOWED_TAG, '&lt;');
+const marked = new Marked({
+  walkTokens: (token) => {
+    if (token.type === 'html') token.text = showTagsAsText(token.text);
+    // marked prints "escaped" text as it is, for example inside a raw <pre>.
+    if (token.type === 'text' && token.escaped) token.text = showTagsAsText(token.text);
+    if ((token.type === 'link' || token.type === 'image') && !SAFE_URL.test(token.href.trim())) token.href = '#';
+  },
+});
+
 export async function markdownToHtml(markdown: string): Promise<string> {
   if (!markdown) return '';
-  const html = await marked(markdown);
+  const html = await marked.parse(markdown);
   // Checkboxes only work in UpNote as checklist items, not as form inputs.
   return html.replace(
     /<li>(\s*(?:<p>)?)<input ([^>]*)type="checkbox"[^>]*>\s*/g,

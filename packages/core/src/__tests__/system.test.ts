@@ -30,6 +30,12 @@ describe('app state', () => {
     cp.execFileSync.mockReturnValueOnce('INFO: No tasks are running');
     expect(isUpNoteRunning()).toBe(false);
   });
+  it('runs Windows tools by full path, so a planted copy is never used', () => {
+    cp.execFileSync.mockClear().mockReturnValue('0');
+    isUpNoteRunning();
+    isUpNoteElevated();
+    for (const [exe] of cp.execFileSync.mock.calls) expect(exe).toMatch(/^[A-Z]:\\.*\\System32\\.*\.exe$/i);
+  });
   it('treats a hidden path as elevated', () => {
     cp.execFileSync.mockReturnValueOnce('6\r\n');
     expect(isUpNoteElevated()).toBe(true);

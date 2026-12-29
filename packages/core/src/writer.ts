@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'child_process';
 import { existsSync } from 'fs';
 import { join } from 'path';
-import { isUpNoteRunning } from './app.js';
+import { isUpNoteRunning, powershellPath } from './app.js';
 
 const SEND_TIMEOUT_MS = 15_000;
 
@@ -47,7 +47,7 @@ function openUrl(url: string): void {
   }
   try {
     // The link travels in the environment, so nothing in it is parsed as code.
-    execFileSync('powershell', ['-NoProfile', '-Command', 'Start-Process -FilePath $env:UPNOTE_LINK'], {
+    execFileSync(powershellPath(), ['-NoProfile', '-Command', 'Start-Process -FilePath $env:UPNOTE_LINK'], {
       stdio: 'ignore', windowsHide: true, env: { ...process.env, UPNOTE_LINK: url },
     });
   } catch (err) {

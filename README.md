@@ -2,7 +2,7 @@
 
 > Unofficial CLI and MCP server for [UpNote](https://getupnote.com) — read, search, create, and edit notes from the terminal or Claude.
 
-[![Tests](https://img.shields.io/badge/tests-247%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-269%20passing-brightgreen)](#testing)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-blue)](https://nodejs.org)
 [![Platform](https://img.shields.io/badge/platform-Windows-blue)](#requirements)
 [![MCP](https://img.shields.io/badge/MCP-compatible-purple)](https://modelcontextprotocol.io)
@@ -315,6 +315,8 @@ Note creation and editing (`--content` / `markdownContent` parameter) accepts fu
 | Horizontal rule | `---` |
 | Link | `[text](url)` |
 
+> Raw HTML in Markdown is shown as text, except bare `<u>`, `<br>`, `<sub>`, `<sup>` and `<mark>`. Links other than web, `mailto:`, `tel:`, `upnote:` and relative ones lose their address.
+>
 > Image embedding is not supported via x-callback-url — images require a separate upload step that UpNote does not expose publicly.
 
 ---

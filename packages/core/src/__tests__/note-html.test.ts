@@ -75,6 +75,40 @@ describe('read-then-edit round trip', () => {
   });
 });
 
+describe('unsafe or literal HTML', () => {
+  it('keeps text that looks like HTML as text through a read-then-edit', async () => {
+    const html = '<p>use &lt;img src=x onerror=alert(1)&gt; and &amp;lt; or a &lt; b &amp; c</p>';
+    expect((await markdownToHtml(htmlToMarkdown(html))).trim()).toBe(html);
+  });
+
+  it.each([
+    '<img src=x onerror=alert(1)>', '<script>alert(1)</script>', 'a <b onclick="x()">b</b>', '<div>\n<iframe src="x"></iframe>\n</div>',
+    '<kbd><img src=x onerror=alert(1) \n\n>', '<u onmouseover=x>y</u>', '<pre><svg/onload=x></pre>',
+  ])('turns raw markup into text: %s', async (markdown) => {
+    expect(await markdownToHtml(markdown)).not.toMatch(/<(img|script|iframe|svg|kbd|div|b|u|pre)[\s/>]/);
+  });
+
+  it('keeps plain tags Markdown has no syntax for, and code samples', async () => {
+    expect(await markdownToHtml('<u>a</u> x<sub>2</sub>')).toContain('<u>a</u> x<sub>2</sub>');
+    expect(await markdownToHtml('`<b>`')).toContain('<code>&lt;b&gt;</code>');
+  });
+
+  it.each(['javascript:alert(1)', 'JaVaScRiPt:x', 'javascript&#58;alert(1)', 'data:text/html,x', 'vbscript:x', 'file:///c:/x'])(
+    'removes the address of a %s link', async (url) => {
+      expect(await markdownToHtml(`[a](${url})`)).toContain('<a href="#">a</a>');
+      expect(await markdownToHtml(`![a](${url})`)).toContain('src="#"');
+    });
+
+  it.each(['https://a.b/c?d=1:2', 'mailto:a@b.c', 'upnote://x-callback-url/openNote?noteId=1', '#top', 'page.html'])(
+    'keeps a %s link', async (url) => {
+      expect(await markdownToHtml(`[a](${url})`)).toContain(`href="${url}"`);
+    });
+
+  it('drops attributes when reading underlined text', () => {
+    expect(htmlToMarkdown('<p><u style="x" onclick="y">a</u></p>')).toBe('<u>a</u>');
+  });
+});
+
 describe('findContentLoss', () => {
   it.each([
     ['<img src="http://x/1">', 'image'],

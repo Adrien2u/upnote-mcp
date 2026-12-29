@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const cp = vi.hoisted(() => ({ spawnSync: vi.fn(), execFileSync: vi.fn() }));
 const app = vi.hoisted(() => ({ isUpNoteRunning: vi.fn() }));
 vi.mock('child_process', () => cp);
-vi.mock('../app.js', () => app);
+vi.mock('../app.js', async (orig) => ({ ...(await orig<typeof import('../app.js')>()), ...app }));
 
 import {
   createNote, openNote, createNotebook, openNotebook, searchUi, viewTag, viewFilter, moveToTrash, restoreNote,
@@ -42,7 +42,7 @@ describe('sending links', () => {
     arrange();
     openNote({ noteId: "a';calc;'" });
     const [exe, args, opts] = cp.execFileSync.mock.calls[0] as [string, string[], { env: Record<string, string> }];
-    expect(exe).toBe('powershell');
+    expect(exe).toMatch(/^[A-Z]:\\.*\\powershell\.exe$/i);
     expect(args).toContain('-NoProfile');
     expect(args.join(' ')).not.toContain('calc');
     expect(opts.env.UPNOTE_LINK).toContain('openNote?noteId=');

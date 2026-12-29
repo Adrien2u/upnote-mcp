@@ -1,7 +1,15 @@
 import { execFileSync } from 'child_process';
+import { join } from 'path';
+
+/** Full path of a Windows tool, so a file of the same name elsewhere is never run instead. */
+function systemTool(...parts: string[]): string {
+  return join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', ...parts);
+}
+
+export const powershellPath = (): string => systemTool('WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 export function isUpNoteRunning(): boolean {
-  const list = execFileSync('tasklist', ['/FI', 'IMAGENAME eq UpNote.exe', '/NH'], {
+  const list = execFileSync(systemTool('tasklist.exe'), ['/FI', 'IMAGENAME eq UpNote.exe', '/NH'], {
     encoding: 'utf-8', windowsHide: true,
   });
   return /UpNote\.exe/i.test(list);
@@ -13,7 +21,7 @@ export function isUpNoteRunning(): boolean {
  */
 export function isUpNoteElevated(): boolean {
   const script = '@(Get-Process UpNote -ErrorAction SilentlyContinue | Where-Object { -not $_.Path }).Count';
-  const hidden = execFileSync('powershell', ['-NoProfile', '-Command', script], {
+  const hidden = execFileSync(powershellPath(), ['-NoProfile', '-Command', script], {
     encoding: 'utf-8', windowsHide: true,
   });
   return Number.parseInt(hidden, 10) > 0;
